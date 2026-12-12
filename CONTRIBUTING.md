@@ -29,7 +29,7 @@ python -m unittest discover -s tests -p "test_*.py"
 python scripts/audit_arch.py
 ```
 
-- **Follow the rules in [`AGENTS.md`](AGENTS.md).** They apply to human and AI-written code alike: the layer boundaries (`L0`–`L5`), file and function size limits, no silently swallowed exceptions, and the security redlines. `scripts/audit_arch.py` enforces the mechanical ones.
+- **Follow the rules in [`AGENTS.md`](https://github.com/fzh0919/intel-hub/blob/v0.4.0/AGENTS.md)** (as published with 0.4.0). They apply to human and AI-written code alike: the layer boundaries (`L0`–`L5`), file and function size limits, no silently swallowed exceptions, and the security redlines. `scripts/audit_arch.py` enforces the mechanical ones.
 - **Tests stay offline.** No network access in tests; use fakes or mock transports.
 - **Add or update tests** for any change that adds a branch, loop, parser or security check.
 - **Keep the database compatible.** Schema changes must be idempotent migrations (`CREATE TABLE IF NOT EXISTS`, added columns); never drop tables.

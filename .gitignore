@@ -7,6 +7,7 @@
 config.yaml
 docker-compose.override.yml
 docs/plans/
+AGENTS.md
 
 # Local virtual environments & Python artifacts
 .venv/

@@ -119,7 +119,7 @@ One evening story, **synthetic** (invented for this README), in the original Chi
 | [`docs/INTERNAL_API_CONTRACT.md`](docs/INTERNAL_API_CONTRACT.md) | Internal HTTP API (`/api/v1`) |
 | [`docs/adr/`](docs/adr/) | Architecture decision records |
 | [`docs/BUILD_HISTORY.md`](docs/BUILD_HISTORY.md) | How the project was built |
-| [`CHANGELOG.md`](CHANGELOG.md) · [`SECURITY.md`](SECURITY.md) · [`AGENTS.md`](AGENTS.md) | Changes, vulnerability reporting, rules for coding agents |
+| [`CHANGELOG.md`](CHANGELOG.md) · [`SECURITY.md`](SECURITY.md) · [`AGENTS.md` (v0.4.0)](https://github.com/fzh0919/intel-hub/blob/v0.4.0/AGENTS.md) | Changes, vulnerability reporting, rules for coding agents |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | How to contribute, community standards |
 
 ## How this was built
@@ -154,7 +154,7 @@ python -m unittest discover -s tests -p "test_*.py"
 python scripts/audit_arch.py
 ```
 
-All three must pass before a change is done; CI runs them on every push to `main` and every pull request. Rules for coding agents are in [`AGENTS.md`](AGENTS.md).
+All three must pass before a change is done; CI runs them on every push to `main` and every pull request. Rules for coding agents, as published with 0.4.0, are in [`AGENTS.md`](https://github.com/fzh0919/intel-hub/blob/v0.4.0/AGENTS.md).
 
 ## License
 

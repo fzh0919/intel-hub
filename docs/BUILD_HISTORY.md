@@ -5,7 +5,7 @@
 The code in this repository was written by AI coding agents working under my direction. I did not write the code myself. My role was product owner and architect:
 
 - the requirements and what the system is for;
-- the architecture and the invariants it must never break (the "system laws" in [`AGENTS.md`](../AGENTS.md));
+- the architecture and the invariants it must never break (the "system laws" in [`AGENTS.md`](https://github.com/fzh0919/intel-hub/blob/v0.4.0/AGENTS.md), as published with 0.4.0);
 - the prompts and scoring criteria that decide what counts as signal;
 - a written construction plan for each version;
 - review of the plans and the changes, and acceptance against the tests and the running system.

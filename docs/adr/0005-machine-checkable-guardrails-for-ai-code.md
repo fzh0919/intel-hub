@@ -17,7 +17,7 @@ Options recorded in the release design log:
 
 ## Decision
 
-- **[`AGENTS.md`](../../AGENTS.md)** is the single rules file agents read first: system laws, layer map, commands, security rules.
+- **[`AGENTS.md`](https://github.com/fzh0919/intel-hub/blob/v0.4.0/AGENTS.md)** is the single rules file agents read first (published with 0.4.0; later revisions are kept with the author's private notes): system laws, layer map, commands, security rules.
 - **[`scripts/audit_arch.py`](../../scripts/audit_arch.py)** (standard library, AST-based) fails on cross-layer imports, import cycles, files over 600 lines and silently swallowed exceptions, and warns on files over 450 lines and functions over 60.
 - **Offline unit tests** only: no network access, so they are deterministic and fast.
 - The three gates (`compileall`, `unittest`, `audit_arch.py`) must pass before a change is called done, and **CI runs them on every push and pull request** (option 1), with the Python version read from `.python-version` (option 2).

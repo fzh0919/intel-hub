@@ -2,6 +2,12 @@
 
 All notable changes to Intel Hub are documented here, newest first. From `0.4.0` on, every release has a full entry; earlier versions are summarized in the [timeline](#before-040) below.
 
+## [Unreleased]
+
+### Changed
+
+- `AGENTS.md` is no longer published. The 0.4.0 version stays available at the `v0.4.0` tag; the mechanical rules are still enforced by `scripts/audit_arch.py`.
+
 ## [0.4.0] - 2026-12-12
 
 First public release. The code was made provider-neutral and every per-deployment setting moved into templates.
