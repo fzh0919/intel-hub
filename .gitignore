@@ -6,6 +6,7 @@
 # Personal deployment files (copy from the *.example templates)
 config.yaml
 docker-compose.override.yml
+docs/plans/
 
 # Local virtual environments & Python artifacts
 .venv/
