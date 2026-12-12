@@ -1,0 +1,231 @@
+"""Pure-httpx Telegram Long Polling client with HTML-to-plain fallback and redaction (L5)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Iterable
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from src.pipeline.digest_synthesizer import split_telegram_html, strip_html_tags
+from src.redaction import redact_text
+
+logger = logging.getLogger(__name__)
+
+
+class TelegramConflictError(RuntimeError):
+    """Raised on HTTP 409 when another polling consumer holds the bot token."""
+
+
+class TelegramClient:
+    """Async Telegram Bot API client over outbound Long Polling."""
+
+    def __init__(
+        self,
+        bot_token: str,
+        *,
+        secrets: Iterable[str] = (),
+        transport: httpx.AsyncBaseTransport | None = None,
+        poll_timeout_sec: int = 30,
+    ) -> None:
+        self._token = bot_token.strip()
+        self._base_url = f"https://api.telegram.org/bot{self._token}"
+        self._secrets = tuple({*secrets, self._token})
+        self._poll_timeout = max(1, int(poll_timeout_sec))
+        self._client = httpx.AsyncClient(
+            timeout=float(self._poll_timeout + 15),
+            follow_redirects=False,
+            transport=transport,
+        )
+
+    async def close(self) -> None:
+        """Close owned httpx.AsyncClient."""
+        await self._client.aclose()
+
+    async def get_updates(self, *, offset: int | None = None, timeout: int | None = None) -> list[dict[str, Any]]:
+        """Poll Telegram getUpdates; raise TelegramConflictError on 409."""
+        poll_t = self._poll_timeout if timeout is None else max(0, int(timeout))
+        params: dict[str, Any] = {
+            "timeout": poll_t,
+            "allowed_updates": '["message"]',
+        }
+        if offset is not None:
+            params["offset"] = offset
+
+        try:
+            resp = await self._client.get(f"{self._base_url}/getUpdates", params=params)
+        except httpx.HTTPError as exc:
+            logger.warning("Telegram getUpdates transport error: %s", redact_text(str(exc), self._secrets))
+            return []
+
+        if resp.status_code == 409:
+            raise TelegramConflictError("Telegram 409 Conflict: duplicate polling consumer active")
+        if resp.status_code >= 400:
+            logger.warning(
+                "Telegram getUpdates failed (%s): %s",
+                resp.status_code,
+                redact_text(resp.text[:300], self._secrets),
+            )
+            return []
+
+        payload = resp.json()
+        if not payload.get("ok"):
+            logger.warning("Telegram getUpdates returned ok=false: %s", redact_text(str(payload)[:200], self._secrets))
+            return []
+        result = payload.get("result")
+        return result if isinstance(result, list) else []
+
+    async def _post_single_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        parse_mode: str | None,
+        disable_web_page_preview: bool,
+    ) -> bool:
+        body: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text,
+            "disable_web_page_preview": disable_web_page_preview,
+        }
+        if parse_mode:
+            body["parse_mode"] = parse_mode
+
+        try:
+            resp = await self._client.post(f"{self._base_url}/sendMessage", json=body)
+        except httpx.HTTPError as exc:
+            logger.warning("Telegram sendMessage transport error: %s", redact_text(str(exc), self._secrets))
+            return False
+
+        if resp.status_code == 400 and parse_mode == "HTML":
+            logger.warning("Telegram HTML rejected (400), retrying plain text")
+            plain = strip_html_tags(text)[:4096]
+            return await self._post_single_message(
+                chat_id, plain, parse_mode=None, disable_web_page_preview=disable_web_page_preview
+            )
+
+        if resp.status_code >= 400:
+            logger.warning(
+                "Telegram sendMessage error (%s): %s",
+                resp.status_code,
+                redact_text(resp.text[:300], self._secrets),
+            )
+            return False
+        return True
+
+    async def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        parse_mode: str | None = "HTML",
+        disable_web_page_preview: bool = True,
+    ) -> bool:
+        """Send text safely within Telegram's 4096-char ceiling with HTML 400 fallback."""
+        if len(text) > 3800:
+            paragraphs = [p for p in text.split("\n\n") if p.strip()]
+            chunks = split_telegram_html(paragraphs or [text], max_chars=3800)
+        else:
+            chunks = [text]
+        all_ok = True
+        for chunk in chunks:
+            ok = await self._post_single_message(
+                chat_id, chunk, parse_mode=parse_mode, disable_web_page_preview=disable_web_page_preview
+            )
+            all_ok = all_ok and ok
+        return all_ok
+
+    async def send_chunks(
+        self,
+        chat_id: int,
+        chunks: list[str],
+        *,
+        parse_mode: str | None = "HTML",
+        start_at: int = 0,
+        on_chunk_sent: Callable[[int], Awaitable[None]] | None = None,
+    ) -> bool:
+        """Send pre-split messages from start_at, stopping at the first failure."""
+        for idx in range(max(0, int(start_at)), len(chunks)):
+            ok = await self.send_message(chat_id, chunks[idx], parse_mode=parse_mode)
+            if not ok:
+                return False
+            if on_chunk_sent is not None:
+                await on_chunk_sent(idx + 1)
+        return True
+
+    async def send_document(
+        self,
+        chat_id: int,
+        filename: str,
+        content: bytes,
+        *,
+        caption: str = "",
+        parse_mode: str | None = "HTML",
+    ) -> bool:
+        """Upload a single-file document; HTML caption falls back to plain text on 400."""
+        data: dict[str, str] = {"chat_id": str(chat_id)}
+        if caption:
+            data["caption"] = caption[:1024]
+            if parse_mode:
+                data["parse_mode"] = parse_mode
+        files = {"document": (filename, content, "text/html; charset=utf-8")}
+        try:
+            resp = await self._client.post(
+                f"{self._base_url}/sendDocument", data=data, files=files)
+        except httpx.HTTPError as exc:
+            logger.warning("Telegram sendDocument transport error: %s", redact_text(str(exc), self._secrets))
+            return False
+        if resp.status_code == 400 and parse_mode == "HTML" and caption:
+            logger.warning("Telegram HTML caption rejected (400), retrying plain text")
+            return await self.send_document(
+                chat_id, filename, content,
+                caption=strip_html_tags(caption)[:1024], parse_mode=None)
+        if resp.status_code >= 400:
+            logger.warning(
+                "Telegram sendDocument error (%s): %s",
+                resp.status_code,
+                redact_text(resp.text[:300], self._secrets),
+            )
+            return False
+        return True
+
+    async def deliver_digest(
+        self,
+        chat_id: int,
+        *,
+        chunks: list[str],
+        start_at: int = 0,
+        on_chunk_sent: Callable[[int], Awaitable[None]] | None = None,
+        html_path: str | None = None,
+        doc_already_sent: bool = False,
+        doc_filename: str = "",
+        doc_caption: str = "",
+        on_doc_sent: Callable[[], Awaitable[None]] | None = None,
+    ) -> bool:
+        """Send chunks then (optionally) the HTML attachment, resumable across ticks."""
+        sent_ok = await self.send_chunks(
+            chat_id, chunks, parse_mode="HTML", start_at=start_at, on_chunk_sent=on_chunk_sent)
+        if not sent_ok:
+            return False
+        if doc_already_sent or not html_path:
+            return True
+        path = Path(html_path)
+        if not path.is_file():
+            logger.warning("Digest HTML missing on disk; skipping document send")
+            return True
+        try:
+            content = await asyncio.to_thread(path.read_bytes)
+            ok = await self.send_document(
+                chat_id, doc_filename or path.name, content,
+                caption=doc_caption, parse_mode="HTML" if doc_caption else None)
+        except Exception as exc:  # document read/send must fail resumably, never crash
+            logger.warning("Digest document delivery failed: %s", redact_text(str(exc), self._secrets))
+            return False
+        if not ok:
+            return False
+        if on_doc_sent is not None:
+            await on_doc_sent()
+        return True

@@ -1,0 +1,201 @@
+"""Continuous rate-limited background worker draining PENDING -> TRIAGED -> EXTRACTED (L4)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime, timezone
+from typing import Any
+
+from src.common.time_utils import now_utc_ms
+from src.config import PeakWindowConfig
+from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError, RateLimiter
+from src.pipeline.extractor import run_extraction
+from src.pipeline.llm_client import LLMClient, SchemaValidationError, TransientLLMError
+from src.pipeline.triage import run_triage
+from src.redaction import redact_text
+from src.version import PROMPT_VERSION
+
+logger = logging.getLogger(__name__)
+
+
+def is_peak_utc(now_ms: int, peak_windows: Sequence[PeakWindowConfig]) -> bool:
+    """Return True if now_ms falls inside any configured UTC peak window."""
+    if not peak_windows:
+        return False
+    dt = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc)
+    is_weekday = dt.weekday() < 5
+    for win in peak_windows:
+        if win.weekdays_only and not is_weekday:
+            continue
+        if win.start_hour_utc <= dt.hour < win.end_hour_utc:
+            return True
+    return False
+
+
+class BackgroundWorker:
+    """Drains raw_items queue under 80% GENERAL budget while preserving crash-safe state."""
+
+    def __init__(
+        self,
+        *,
+        raw_repo: Any,
+        intel_repo: Any,
+        entity_normalizer: Any,
+        llm_client: LLMClient,
+        rate_limiter: RateLimiter,
+        triage_min_score: int = 6,
+        prompt_version: str = PROMPT_VERSION,
+        model_name: str,
+        poll_seconds: int = 15,
+        peak_poll_seconds: int | None = None,
+        peak_extract_batch: int = 2,
+        peak_triage_batch: int = 4,
+        peak_windows_utc: Sequence[PeakWindowConfig] = (),
+        now_ms_fn: Callable[[], int] = now_utc_ms,
+        secrets: tuple[str, ...] = (),
+        on_ops_alert: Callable[[str, str], Awaitable[None]] | None = None,
+    ) -> None:
+        self._raw_repo = raw_repo
+        self._intel_repo = intel_repo
+        self._entity_normalizer = entity_normalizer
+        self._llm_client = llm_client
+        self._rate_limiter = rate_limiter
+        self._triage_min_score = int(triage_min_score)
+        self._prompt_version = prompt_version
+        self._model_name = model_name
+        self._poll_seconds = max(1, int(poll_seconds))
+        self._peak_poll_seconds = max(1, int(peak_poll_seconds)) if peak_poll_seconds is not None else self._poll_seconds
+        self._peak_extract_batch = max(1, int(peak_extract_batch))
+        self._peak_triage_batch = max(1, int(peak_triage_batch))
+        self._peak_windows_utc = tuple(peak_windows_utc)
+        self._now_ms_fn = now_ms_fn
+        self._secrets = secrets
+        self._on_ops_alert = on_ops_alert
+        self._stop_event = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+
+    def current_pacing(self, now_ms: int | None = None) -> tuple[bool, int, int, int]:
+        """Return (is_peak, poll_seconds, extract_batch, triage_batch) for current UTC time."""
+        ts_ms = now_ms if now_ms is not None else self._now_ms_fn()
+        if is_peak_utc(ts_ms, self._peak_windows_utc):
+            return True, self._peak_poll_seconds, self._peak_extract_batch, self._peak_triage_batch
+        return False, self._poll_seconds, 5, 10
+
+    def start(self) -> None:
+        """Start background worker loop if not already running."""
+        if self._task is None or self._task.done():
+            self._stop_event.clear()
+            self._task = asyncio.create_task(self._loop(), name="intel-hub-worker")
+
+    async def close(self) -> None:
+        """Signal loop stop and drain/cancel worker task cleanly."""
+        self._stop_event.set()
+        if self._task is None:
+            return
+        try:
+            await asyncio.wait_for(self._task, timeout=10.0)
+        except asyncio.TimeoutError:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                logger.info("BackgroundWorker cancelled after drain timeout")
+        except asyncio.CancelledError:
+            logger.info("BackgroundWorker task cancelled")
+        finally:
+            self._task = None
+
+    async def _handle_schema_failure(self, raw_id: int, exc: Exception) -> None:
+        safe_err = redact_text(str(exc), self._secrets)[:300]
+        new_status = await self._raw_repo.record_prompt_failure(raw_id, safe_err, max_retries=3)
+        logger.warning("Schema failure for raw_id=%s -> status=%s: %s", raw_id, new_status, safe_err)
+        if new_status == "FAILED" and self._on_ops_alert is not None:
+            await self._on_ops_alert("WARN", f"raw_item {raw_id} hit FAILED ceiling: {safe_err[:120]}")
+
+    async def _process_extract_batch(self, limit: int = 5) -> tuple[int, bool]:
+        processed = 0
+        triaged_rows = await self._raw_repo.fetch_triaged_for_extract(limit=limit)
+        for row in triaged_rows:
+            if self._stop_event.is_set():
+                return processed, True
+            raw_id = int(row["id"])
+            try:
+                extraction, entities, _ = await run_extraction(
+                    self._llm_client,
+                    self._entity_normalizer,
+                    row,
+                    triage_score=row.get("triage_score"),
+                    triage_topic=row.get("triage_topic"),
+                )
+                now_ms = now_utc_ms()
+                await self._intel_repo.insert_extraction(
+                    raw_item_id=raw_id,
+                    extraction=extraction,
+                    entities=entities,
+                    model_name=self._model_name,
+                    prompt_version=self._prompt_version,
+                    published_at_ms=int(row["published_at_ms"]),
+                    extracted_at_ms=now_ms,
+                    story_cluster_key=None,
+                )
+                await self._raw_repo.mark_extracted(raw_id)
+                processed += 1
+            except (QuotaExceededError, RateLimitCooldownError, TransientLLMError) as exc:
+                logger.info("Worker pausing extract on %s", exc)
+                return processed, True
+            except SchemaValidationError as exc:
+                await self._handle_schema_failure(raw_id, exc)
+        return processed, False
+
+    async def _process_triage_batch(self, limit: int = 10) -> tuple[int, bool]:
+        processed = 0
+        pending_rows = await self._raw_repo.fetch_pending_for_triage(limit=limit)
+        for row in pending_rows:
+            if self._stop_event.is_set():
+                return processed, True
+            raw_id = int(row["id"])
+            try:
+                res = await run_triage(self._llm_client, row)
+                keep = bool(res.keep and res.importance_score >= self._triage_min_score)
+                await self._raw_repo.mark_triaged(
+                    raw_id,
+                    keep=keep,
+                    score=res.importance_score,
+                    topic=res.topic,
+                    reason=res.reason,
+                    triaged_at_ms=now_utc_ms(),
+                    prompt_version=self._prompt_version,
+                )
+                processed += 1
+            except (QuotaExceededError, RateLimitCooldownError, TransientLLMError) as exc:
+                logger.info("Worker pausing triage on %s", exc)
+                return processed, True
+            except SchemaValidationError as exc:
+                await self._handle_schema_failure(raw_id, exc)
+        return processed, False
+
+    async def run_once(self) -> int:
+        """Process one extract-first then triage pass using peak/off-peak pacing."""
+        _, _, extract_limit, triage_limit = self.current_pacing()
+        extracted, paused = await self._process_extract_batch(limit=extract_limit)
+        if paused:
+            return extracted
+        triaged, _ = await self._process_triage_batch(limit=triage_limit)
+        return extracted + triaged
+
+    async def _loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                await self.run_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                safe_err = redact_text(str(exc), self._secrets)
+                logger.exception("Unexpected BackgroundWorker loop error: %s", safe_err)
+            _, sleep_seconds, _, _ = self.current_pacing()
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=float(sleep_seconds))
+            except asyncio.TimeoutError:
+                continue

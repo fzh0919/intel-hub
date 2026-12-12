@@ -1,0 +1,208 @@
+# Intel Hub example configuration. Copy to config.yaml and edit.
+#   cp config.example.yaml config.yaml
+# config.yaml is git-ignored and mounted read-only into the container.
+# The four topics are fixed: headlines, politics, finance, tech_ai.
+
+pipeline:
+  triage_min_score: 7
+  digest_min_score: 6
+  morning_brief_enabled: true
+  morning_brief_hour_uk: 7
+  morning_brief_minute_uk: 15
+  morning_window_hours: 16
+  daily_digest_hour_uk: 20
+  daily_digest_minute_uk: 0
+  weekly_review_weekday_uk: 6  # Sunday (0=Mon .. 6=Sun)
+  weekly_review_hour_uk: 21
+  weekly_review_minute_uk: 30
+  prune_hour_uk: 2
+  prune_minute_uk: 15
+  collection_interval_minutes: 60
+  collection_sweep_interval_minutes: 5
+  max_sources_per_sweep: 3
+  worker_poll_seconds: 15
+  worker_peak_poll_seconds: 180
+  worker_peak_extract_batch: 2
+  worker_peak_triage_batch: 4
+  # Optional: windows in which the background worker slows down, for providers with
+  # peak pricing or tighter rate limits. Empty = never throttle. Example:
+  #   llm_peak_windows_utc:
+  #     - start_hour_utc: 1
+  #       end_hour_utc: 4
+  #       weekdays_only: true
+  llm_peak_windows_utc: []
+  # Optional: only some models accept reasoning_effort
+  # (none | minimal | low | medium | high | max). Leave commented out if unsure.
+  # worker_reasoning_effort: "low"
+  # synthesis_reasoning_effort: "high"
+  qa_web_mode: "always"  # always | auto | off (needs TAVILY_API_KEYS)
+  morning_tavily_budget: 6
+  evening_tavily_budget: 44
+  evening_stories_per_topic_min: 1
+  evening_stories_per_topic_max: 3
+  evening_deep_max_total: 10
+  evening_brief_per_topic_max: 3
+  evening_max_total_stories: 20
+  evening_source_soft_cap: 4
+  evening_candidate_pool_per_topic: 40
+  evening_concurrency: 3
+  # Self-contained offline .html briefings; false = full-text Telegram messages.
+  html_briefing_enabled: true
+  html_embed_fonts: true
+  # Evening photos need a synthesis model that accepts image input.
+  html_evening_images_enabled: true
+  html_evening_max_photos: 6
+  prompt_version: "v3"
+
+# Starter set of mainstream feeds, three per topic. Replace with your own.
+sources:
+  # --- headlines ---
+  - source_id: "rss_bbc_world"
+    source_type: "rss"
+    topic_hint: "headlines"
+    url: "https://feeds.bbci.co.uk/news/world/rss.xml"
+    fetch_full_text: true
+
+  - source_id: "rss_npr_news"
+    source_type: "rss"
+    topic_hint: "headlines"
+    url: "https://feeds.npr.org/1001/rss.xml"
+
+  - source_id: "rss_un_news"
+    source_type: "rss"
+    topic_hint: "headlines"
+    url: "https://news.un.org/feed/subscribe/en/news/all/rss.xml"
+    poll_interval_minutes: 120
+    fetch_full_text: true
+
+  # --- politics ---
+  - source_id: "rss_bbc_politics"
+    source_type: "rss"
+    topic_hint: "politics"
+    url: "https://feeds.bbci.co.uk/news/politics/rss.xml"
+    fetch_full_text: true
+
+  - source_id: "rss_npr_politics"
+    source_type: "rss"
+    topic_hint: "politics"
+    url: "https://feeds.npr.org/1014/rss.xml"
+
+  - source_id: "rss_guardian_politics"
+    source_type: "rss"
+    topic_hint: "politics"
+    url: "https://www.theguardian.com/politics/rss"
+    fetch_full_text: true
+
+  # --- finance ---
+  - source_id: "rss_fed_press"
+    source_type: "rss"
+    topic_hint: "finance"
+    url: "https://www.federalreserve.gov/feeds/press_monetary.xml"
+    poll_interval_minutes: 240
+    fetch_full_text: true
+
+  - source_id: "rss_ecb_press"
+    source_type: "rss"
+    topic_hint: "finance"
+    url: "https://www.ecb.europa.eu/rss/press.html"
+    poll_interval_minutes: 240
+    fetch_full_text: true
+
+  - source_id: "rss_bbc_business"
+    source_type: "rss"
+    topic_hint: "finance"
+    url: "https://feeds.bbci.co.uk/news/business/rss.xml"
+    fetch_full_text: true
+
+  # --- tech_ai ---
+  - source_id: "hn_frontpage"
+    source_type: "hn"
+    topic_hint: "tech_ai"
+    url: "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=30"
+    poll_interval_minutes: 60
+    min_age_minutes: 45
+    min_comments: 10
+    min_score: 30
+
+  - source_id: "rss_bbc_technology"
+    source_type: "rss"
+    topic_hint: "tech_ai"
+    url: "https://feeds.bbci.co.uk/news/technology/rss.xml"
+    fetch_full_text: true
+
+  - source_id: "github_rising_all"
+    source_type: "github_rising"
+    topic_hint: "tech_ai"
+    digest_eligible: false  # trend signal: weekly review and /ask only
+    limit: 15
+    poll_interval_minutes: 360
+    days_back: 7
+    min_stars: 200
+
+  # YouTube transcript template: set a real channel_id, then enabled: true.
+  - source_id: "yt_example"
+    source_type: "youtube"
+    enabled: false
+    topic_hint: "tech_ai"
+    channel_id: "UC..."
+    allow_metadata_fallback: false
+
+# Static entity aliases, matched case-insensitively. canonical_id for tickers
+# follows Yahoo Finance symbols.
+entity_aliases:
+  apple:
+    entity_type: "TICKER"
+    canonical_id: "AAPL"
+    display_name: "Apple"
+  苹果:
+    entity_type: "TICKER"
+    canonical_id: "AAPL"
+    display_name: "Apple"
+  aapl:
+    entity_type: "TICKER"
+    canonical_id: "AAPL"
+    display_name: "Apple"
+  microsoft:
+    entity_type: "TICKER"
+    canonical_id: "MSFT"
+    display_name: "Microsoft"
+  msft:
+    entity_type: "TICKER"
+    canonical_id: "MSFT"
+    display_name: "Microsoft"
+  fed:
+    entity_type: "MACRO"
+    canonical_id: "FED"
+    display_name: "Federal Reserve"
+  美联储:
+    entity_type: "MACRO"
+    canonical_id: "FED"
+    display_name: "Federal Reserve"
+  boe:
+    entity_type: "MACRO"
+    canonical_id: "BOE"
+    display_name: "Bank of England"
+  英国央行:
+    entity_type: "MACRO"
+    canonical_id: "BOE"
+    display_name: "Bank of England"
+  ecb:
+    entity_type: "MACRO"
+    canonical_id: "ECB"
+    display_name: "European Central Bank"
+  欧洲央行:
+    entity_type: "MACRO"
+    canonical_id: "ECB"
+    display_name: "European Central Bank"
+  pboc:
+    entity_type: "MACRO"
+    canonical_id: "PBOC"
+    display_name: "People's Bank of China"
+  中国人民银行:
+    entity_type: "MACRO"
+    canonical_id: "PBOC"
+    display_name: "People's Bank of China"
+  中国央行:
+    entity_type: "MACRO"
+    canonical_id: "PBOC"
+    display_name: "People's Bank of China"

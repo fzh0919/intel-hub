@@ -1,0 +1,208 @@
+# Configuration Reference
+
+Intel Hub reads two files at startup:
+
+| File | Holds | Template | Validated by |
+| :--- | :--- | :--- | :--- |
+| `.env` | Secrets, endpoints, budgets, paths | [`.env.example`](../.env.example) | `EnvSettings` in [`src/config.py`](../src/config.py) |
+| `config.yaml` | Pipeline tuning, sources, entity aliases | [`config.example.yaml`](../config.example.yaml) | `AppConfig` in [`src/config.py`](../src/config.py) |
+
+Both are git-ignored. Validation is fail-closed: an invalid value stops the process at startup instead of running with a silent default.
+
+```bash
+cp .env.example .env
+cp config.example.yaml config.yaml
+```
+
+`config.yaml` must be a regular file. If it is missing, startup fails with a hint to copy the template. If it is a directory (Docker creates one when a bind-mount source does not exist), startup fails with a hint to delete it first. The bundled `docker-compose.yml` also sets `create_host_path: false` on that mount, which is meant to make Compose refuse to create the directory. Treat that as best effort: some Compose releases ignore it (see [docker/compose#13602](https://github.com/docker/compose/issues/13602)). The application check above is what reliably stops startup.
+
+---
+
+## 1. `.env`
+
+### LLM
+
+| Variable | Required | Default | Notes |
+| :--- | :---: | :--- | :--- |
+| `LLM_API_KEY` | Yes | — | At least 8 characters; placeholder values such as `your_…` are rejected. |
+| `LLM_BASE_URL` | Yes | — | Base URL of an OpenAI-compatible API, e.g. `https://api.example.com/v1`. Must use `https://`, must not contain `user:pass@`, and must use a hostname, not a raw IP address. A trailing `/` is removed. |
+| `LLM_MODEL` | Yes | — | Model for the background worker (triage and extraction). |
+| `LLM_SYNTHESIS_MODEL` | No | `LLM_MODEL` | Model for briefings, the weekly review and `/ask`. Must accept image input if evening photos are enabled. |
+| `LLM_SESSION_HEADER` | No | empty (off) | If set, every request carries this HTTP header with a per-task id `intel-hub-<stage>-<12 hex>`. Some relays use such a header for caching or tracing. Must be a bare header name (`A–Z`, `a–z`, `0–9`, `-`). |
+
+**Endpoint compatibility.** Requests go to `POST {LLM_BASE_URL}/chat/completions` with `temperature: 0`, `max_tokens` and `response_format: {"type": "json_object"}`. The client adapts when the endpoint rejects some parameters:
+
+- `response_format` / `json_object` rejected with HTTP 400 → retried without it (the output is still parsed and schema-validated);
+- `max_tokens` rejected as too large → retried with a smaller value;
+- `reasoning_effort` rejected → retried without it, and not sent again.
+
+Only remote HTTPS endpoints are supported; a local `http://` endpoint fails validation.
+
+### Budget and rate limits
+
+| Variable | Default | Range | Notes |
+| :--- | :--- | :--- | :--- |
+| `LLM_MAX_RPM` | `30` | 1–600 | Requests per minute (token bucket). |
+| `LLM_DAILY_REQUEST_BUDGET` | `5000` | ≥ 10 | Requests per UTC day. |
+| `LLM_DAILY_TOKEN_BUDGET` | `20000000` | ≥ 10 000 | Tokens per UTC day. |
+| `LLM_RESERVED_BUDGET_RATIO` | `0.20` | 0.05–0.50 | Share of the daily budget that background processing can never use. It is kept for briefings, the weekly review and `/ask`. See [ADR 0001](./adr/0001-zero-token-collection-and-budgeted-llm.md). |
+
+### Telegram
+
+| Variable | Required | Notes |
+| :--- | :---: | :--- |
+| `TELEGRAM_BOT_TOKEN` | Yes | A dedicated bot token from @BotFather. Long polling only; no webhook. |
+| `TELEGRAM_CHAT_ID` | Yes | Your numeric Telegram user id. The bot only answers messages whose chat id **and** sender id both equal this value, i.e. your private chat with the bot. |
+
+### Internal API
+
+| Variable | Required | Default | Notes |
+| :--- | :---: | :--- | :--- |
+| `INTEL_API_HOST` | No | `0.0.0.0` | Bind address **inside the container**. Exposure outside the container is controlled by Compose; see [`docker-compose.override.example.yml`](../docker-compose.override.example.yml). |
+| `INTEL_API_PORT` | No | `8100` | |
+| `INTEL_INGEST_TOKEN` | Yes | — | Write-only token for `/api/v1/ingest*`. At least 32 characters. |
+| `INTEL_READ_TOKEN` | Yes | — | Read-only token for the query endpoints. At least 32 characters and different from the ingest token. |
+
+Endpoints are described in [`INTERNAL_API_CONTRACT.md`](./INTERNAL_API_CONTRACT.md).
+
+### Optional sources and web search
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `REDDIT_USER_AGENT` | `intel-hub/<version>` | Reddit asks for a descriptive User-Agent with contact details, e.g. `intel-hub/0.4.0 (by /u/your_name)`. |
+| `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` | empty | Optional Reddit OAuth "script" app. Without it, Reddit is read anonymously with lower limits. |
+| `GITHUB_TOKEN` | empty | Optional fine-grained token (public repositories, read-only) for the `github_rising` source. Without it, the anonymous GitHub API limit applies. |
+| `TAVILY_API_KEYS` | empty | Comma-separated [Tavily](https://tavily.com) keys. Empty disables web search. Blank, duplicate and placeholder entries are dropped. |
+| `TAVILY_MONTHLY_KEY_LIMIT` | `1000` | Monthly search credits **per key**. |
+
+With several Tavily keys the client uses **least-used rotation across keys, skipping exhausted or invalid keys**: each search goes to the eligible key with the lowest count this month. A key is skipped for the rest of the month when it reaches the limit or the API reports its quota is exhausted (HTTP 432/433). Authentication errors (401/403), rate limiting and server errors move the search on to the next key. Whether rotating keys is allowed under your provider's terms is your decision.
+
+### Alert webhook
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `OPS_NOTIFY_URL` | empty (alerts off) | Endpoint that receives alerts as `POST` JSON. |
+| `OPS_NOTIFY_TOKEN` | empty | Sent as `Authorization: Bearer <token>` when set. |
+
+Payload:
+
+```json
+{
+  "service": "intel-hub",
+  "severity": "WARN",
+  "message": "…",
+  "cooldown_sec": 3600,
+  "title": "…",
+  "alert_key": "…"
+}
+```
+
+`severity` is `INFO`, `WARN` or `CRITICAL`. `title` and `alert_key` are optional. Secrets are redacted from `message` and `title` before sending.
+
+### Paths, retention and time zone
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `TZ` | `Europe/London` | Affects container log timestamps only. Schedules are always evaluated in `Europe/London`. |
+| `INTEL_DB_PATH` | `data/intel_hub.db` | SQLite database (WAL mode). The template sets `/app/data/intel_hub.db` for the container. |
+| `INTEL_ARCHIVE_DIR` | `data/archives` | Markdown and HTML briefing archive. |
+| `INTEL_FONTS_DIR` | `assets/fonts` | Fonts prepared at image build time. |
+| `INTEL_HEARTBEAT_PATH` | `/tmp/intel_hub.heartbeat` | Written by the scheduler and read by the healthcheck. |
+| `INTEL_CONFIG_PATH` | `config.yaml` | Path to the YAML config. |
+| `RAW_TEXT_RETENTION_DAYS` | `7` | After this many days the original text of finished items is cleared; metadata and dedup hashes are kept. |
+
+---
+
+## 2. `config.yaml`
+
+### Topics
+
+There are four fixed topics: `headlines`, `politics`, `finance` and `tech_ai`. A source's `topic_hint` must be one of them (default `headlines`). Making topics configurable is on the roadmap.
+
+### `pipeline`
+
+All keys are optional; defaults are shown. Times are UK local time (`Europe/London`).
+
+**Schedule**
+
+| Key | Default | Notes |
+| :--- | :--- | :--- |
+| `morning_brief_enabled` | `true` | |
+| `morning_brief_hour_uk` / `_minute_uk` | `7` / `15` | Morning brief. |
+| `morning_window_hours` | `16` | How far back the morning brief looks (4–48). |
+| `daily_digest_hour_uk` / `_minute_uk` | `20` / `0` | Evening digest. |
+| `weekly_review_weekday_uk` | `6` | `0` = Monday … `6` = Sunday. |
+| `weekly_review_hour_uk` / `_minute_uk` | `21` / `30` | |
+| `prune_hour_uk` / `_minute_uk` | `2` / `15` | Daily maintenance (raw-text retention). |
+
+**Collection and worker**
+
+| Key | Default | Notes |
+| :--- | :--- | :--- |
+| `collection_interval_minutes` | `60` | Default poll interval for sources without `poll_interval_minutes`. |
+| `collection_sweep_interval_minutes` | unset | How often a collection sweep runs; unset = `collection_interval_minutes`. A sweep only fetches sources that are due. |
+| `max_sources_per_sweep` | `0` | Cap on sources fetched per sweep, to spread load; `0` = no cap. |
+| `triage_min_score` | `6` | Items scoring below this (1–10) in triage are not extracted. |
+| `digest_min_score` | `6` | Minimum score for an entry to be a briefing candidate. |
+| `worker_poll_seconds` | `15` | Worker queue poll interval. |
+| `llm_peak_windows_utc` | `[]` | List of `{start_hour_utc, end_hour_utc, weekdays_only}` windows in which the worker slows down, for providers with peak pricing or tighter limits. |
+| `worker_peak_poll_seconds` | `180` | Poll interval inside a peak window. |
+| `worker_peak_extract_batch` / `worker_peak_triage_batch` | `2` / `4` | Batch sizes inside a peak window. |
+| `worker_reasoning_effort` | unset | Optional `reasoning_effort` for worker calls (`none`, `minimal`, `low`, `medium`, `high`, `max`). Only some models accept it. |
+| `synthesis_reasoning_effort` | unset | Same, for synthesis calls. |
+
+**Briefings and `/ask`**
+
+| Key | Default | Notes |
+| :--- | :--- | :--- |
+| `qa_web_mode` | `always` | `/ask` web search: `always`; `auto` (only when the archive returns fewer than 3 candidates, or the question asks for recent news and the newest candidate is over 12 hours old); `off`. Needs `TAVILY_API_KEYS`. |
+| `morning_tavily_budget` | `6` | Max web searches per morning brief. |
+| `evening_tavily_budget` | `44` | Max web searches per evening digest. |
+| `evening_stories_per_topic_min` / `_max` | `1` / `3` | Deep stories per topic. `min × 4` must not exceed `evening_deep_max_total`. |
+| `evening_deep_max_total` | `10` | Deep stories across all topics. |
+| `evening_brief_per_topic_max` | `3` | Short items per topic in the evening "briefs" column. |
+| `evening_max_total_stories` | `20` | Deep plus short items. |
+| `evening_source_soft_cap` | `4` | Soft cap on candidates from one source per topic. |
+| `evening_candidate_pool_per_topic` | `40` | Candidate pool size per topic. |
+| `evening_concurrency` | `3` | Parallel story writers. |
+| `html_briefing_enabled` | `true` | Send briefings as a self-contained offline `.html` file; `false` sends full-text Telegram messages. |
+| `html_embed_fonts` | `true` | Embed subsetted fonts in the HTML. |
+| `html_evening_images_enabled` | `true` | Add photos to evening deep stories. Needs an image-capable `LLM_SYNTHESIS_MODEL`; `false` keeps the evening brief text-only. |
+| `html_evening_max_photos` | `6` | 0–8. |
+| `prompt_version` | `v3` | Recorded on every extracted entry. Change it only when you change the prompts. |
+
+### `sources`
+
+Every source needs a unique `source_id` and a `source_type`.
+
+| Key | Applies to | Default | Notes |
+| :--- | :--- | :--- | :--- |
+| `source_type` | all | — | `rss`, `youtube`, `reddit`, `hn`, `github_rising`. |
+| `enabled` | all | `true` | |
+| `topic_hint` | all | `headlines` | One of the four topics. |
+| `digest_eligible` | all | `true` | `false` keeps the source out of morning/evening candidate pools; its items still reach the weekly review and `/ask`. |
+| `poll_interval_minutes` | all | `collection_interval_minutes` | 5–10080. |
+| `limit` | all | `15` | Items per fetch (1–50). |
+| `url` | `rss` (required), `youtube`/`reddit` (alternative), `hn` | — | |
+| `fetch_full_text` | `rss` | `false` | Fetch and extract the linked article instead of using the feed summary. |
+| `channel_id` | `youtube` | — | Required unless `url` is set. Transcripts only. |
+| `allow_metadata_fallback` | `youtube` | `false` | When no transcript exists, ingest the title and description instead (only if the description is at least 200 characters). |
+| `subreddit` | `reddit` | — | Required unless `url` is set. |
+| `min_age_minutes`, `min_comments`, `min_score` | `hn`, `reddit` | `45`, `10`, `30` | A thread is ingested once it is at least `min_age_minutes` old and has at least `min_comments` comments **or** `min_score` points. |
+| `days_back`, `min_stars`, `language` | `github_rising` | `7`, `200`, unset | Repositories created in the last `days_back` days with at least `min_stars` stars, optionally filtered by language. |
+
+See [`SOURCES.md`](./SOURCES.md) for guidance on choosing sources.
+
+### `entity_aliases`
+
+Maps a lower-cased alias to a canonical entity, so different spellings resolve to one id:
+
+```yaml
+entity_aliases:
+  apple:
+    entity_type: "TICKER"     # TICKER | COMPANY | MACRO | TECH | TOPIC
+    canonical_id: "AAPL"
+    display_name: "Apple"
+```
+
+Matching is case-insensitive. Aliases in Chinese are useful because the extraction output is in Chinese.

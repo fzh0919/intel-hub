@@ -1,0 +1,47 @@
+name: Bug report
+description: Something does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Do not paste API keys, tokens or the contents of your `.env`.**
+        Security problems go through the private process in SECURITY.md, not here.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release or commit you are running (for example 0.4.0 or a commit SHA).
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Output of `docker compose logs intel-hub` around the problem, with secrets removed.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Docker and Compose versions, and the kind of LLM endpoint (no URLs with credentials).
+    validations:
+      required: false

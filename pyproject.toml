@@ -1,0 +1,43 @@
+[project]
+name = "intel-hub"
+version = "0.4.0"
+description = "Self-hosted pure-text intelligence collector with an LLM distillation funnel and a structured archive"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "fzh0919" }]
+keywords = ["llm", "news", "rss", "telegram-bot", "self-hosted", "sqlite", "briefing"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Internet :: WWW/HTTP :: Indexing/Search",
+    "Topic :: Text Processing :: General",
+]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "aiohttp>=3.9,<4.0",
+    "beautifulsoup4>=4.12,<5.0",
+    "feedparser>=6.0,<7.0",
+    "fonttools[woff]>=4.50,<5.0",
+    "httpx>=0.27,<1.0",
+    "Pillow>=10.0,<12.0",
+    "pydantic>=2.7,<3.0",
+    "pydantic-settings>=2.2,<3.0",
+    "PyYAML>=6.0,<7.0",
+    "tzdata>=2024.1",
+    "youtube-transcript-api>=1.0,<2.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/fzh0919/intel-hub"
+Repository = "https://github.com/fzh0919/intel-hub"
+Issues = "https://github.com/fzh0919/intel-hub/issues"
+Changelog = "https://github.com/fzh0919/intel-hub/blob/main/CHANGELOG.md"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,261 @@
+"""Unified retrieval and ranking service for /ask and internal HTTP API (L3)."""
+
+from __future__ import annotations
+
+import math
+import re
+from typing import Any
+
+from src.common.time_utils import now_utc_ms
+from src.config import AliasEntry
+from src.engine.entity_normalizer import normalize_ticker
+from src.storage.db.digest_repo import DigestRepo
+from src.storage.db.entity_repo import EntityRepo
+from src.storage.db.intel_repo import IntelRepo
+
+_TODAY_INTENT_RE = re.compile(r"(?:今天|今日|today)", re.IGNORECASE)
+_RECENT_INTENT_RE = re.compile(r"(?:昨天|最近|最新|近期|latest|recent)", re.IGNORECASE)
+_WEEK_INTENT_RE = re.compile(r"(?:本周|这周|这一周|this\s+week)", re.IGNORECASE)
+_TIME_WORD_RE = re.compile(
+    r"(?:今天|今日|最近|最新|近期|本周|这周|这一周|昨天|today|latest|recent|this\s+week)", re.IGNORECASE
+)
+_QUESTION_FILLER_RE = re.compile(
+    r"(?:有什么|有哪些|什么|哪些|怎么|如何|多少|是否|帮我|请|告诉我|一下|关于|新闻|消息|资讯|热点|头条|内容|动态)"
+    r"|[的了吗呢我你]"
+)
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_ASCII_WORD_RE = re.compile(r"[a-z0-9]{2,}")
+
+
+class QueryService:
+    """L3 query facade shared by Telegram /ask, /entity, /digest and HTTP :8100."""
+
+    def __init__(
+        self,
+        intel_repo: IntelRepo,
+        entity_repo: EntityRepo,
+        digest_repo: DigestRepo,
+        alias_lookup: dict[str, AliasEntry] | None = None,
+        story_repo: Any | None = None,
+    ) -> None:
+        self.intel_repo = intel_repo
+        self.entity_repo = entity_repo
+        self.digest_repo = digest_repo
+        self.story_repo = story_repo
+        self._alias_lookup: dict[str, AliasEntry] = {
+            k.strip().lower(): v for k, v in (alias_lookup or {}).items() if k.strip()
+        }
+
+    def _resolve_canonical(self, raw_id: str | None) -> str | None:
+        if raw_id is None:
+            return None
+        cleaned = raw_id.strip()
+        if not cleaned:
+            return None
+        ticker_id = normalize_ticker(cleaned)
+        if not ticker_id:
+            return cleaned.upper()
+        alias_hit = self._alias_lookup.get(cleaned.lower()) or self._alias_lookup.get(ticker_id.lower())
+        return alias_hit.canonical_id.upper() if alias_hit else ticker_id
+
+    async def search_intel(
+        self,
+        *,
+        topic: str | None = None,
+        canonical_id: str | None = None,
+        entity_type: str | None = None,
+        q: str | None = None,
+        since_ms: int | None = None,
+        until_ms: int | None = None,
+        min_score: int = 1,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Search distilled intel entries with alias-aware entity filtering."""
+        resolved_entity = self._resolve_canonical(canonical_id)
+        return await self.intel_repo.query_intel(
+            topic=topic,
+            canonical_id=resolved_entity,
+            entity_type=entity_type,
+            q=q,
+            since_ms=since_ms,
+            until_ms=until_ms,
+            min_score=min_score,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def get_entity_timeline(
+        self,
+        canonical_id: str,
+        *,
+        days: int = 30,
+        min_score: int = 6,
+        limit: int = 30,
+        now_ms: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Fetch chronological entity timeline, resolving known aliases first."""
+        resolved = self._resolve_canonical(canonical_id)
+        if not resolved:
+            return None
+        return await self.entity_repo.get_entity_timeline(
+            resolved,
+            days=days,
+            min_score=min_score,
+            limit=limit,
+            now_ms=now_ms,
+        )
+
+    async def get_latest_digest(self, uk_date: str | None = None) -> dict[str, Any] | None:
+        """Fetch a digest by exact run key/date, falling back to that date's latest edition."""
+        digest = await self.digest_repo.get_digest(uk_date=uk_date)
+        if digest is None and uk_date is not None and len(uk_date) == 10:
+            digest = await self.digest_repo.get_digest(uk_date=f"{uk_date}-pm")
+            if digest is None:
+                digest = await self.digest_repo.get_digest(uk_date=f"{uk_date}-am")
+        return digest
+
+    def _expand_aliases_in_query(self, query: str) -> str:
+        lowered = query.lower()
+        extras: list[str] = []
+        for alias, entry in self._alias_lookup.items():
+            if len(alias) < 2:
+                continue
+            if alias.isascii():
+                hit = re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", lowered) is not None
+            else:
+                hit = alias in lowered
+            if hit:
+                cid = entry.canonical_id
+                if cid.lower() not in lowered and cid not in extras:
+                    extras.append(cid)
+        return f"{query} {' '.join(extras[:3])}".strip() if extras else query
+
+    @staticmethod
+    def _content_terms(query: str) -> list[str]:
+        """Extract content terms from a recency query after stripping time words and fillers."""
+        cleaned = _QUESTION_FILLER_RE.sub(" ", _TIME_WORD_RE.sub(" ", query))
+        terms: list[str] = list(_ASCII_WORD_RE.findall(cleaned.lower()))
+        for run in _CJK_RUN_RE.findall(cleaned):
+            if len(run) <= 4:
+                terms.append(run)
+            else:
+                terms.extend(run[i : i + 2] for i in range(len(run) - 1))
+        return list(dict.fromkeys(terms))
+
+    @staticmethod
+    def _matches_content_terms(item: dict[str, Any], terms: list[str]) -> bool:
+        text = " ".join(str(item.get(k) or "") for k in ("title_zh", "summary_zh", "entities_text")).lower()
+        for term in terms:
+            if term.isascii():
+                if re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text):
+                    return True
+            elif term in text:
+                return True
+        return False
+
+    @staticmethod
+    def _recency_window_hours(query: str) -> int | None:
+        if _TODAY_INTENT_RE.search(query):
+            return 24
+        if _RECENT_INTENT_RE.search(query):
+            return 72
+        if _WEEK_INTENT_RE.search(query):
+            return 168
+        return None
+
+    async def _append_recency_fallback(
+        self,
+        candidates: list[dict[str, Any]],
+        *,
+        terms: list[str],
+        top_k: int,
+        window_hours: int,
+        ref_ms: int,
+    ) -> set[int]:
+        """Append recency-window rows that match expanded content terms; return their ids."""
+        since_ms = ref_ms - window_hours * 3_600_000
+        fetch_limit = max(50, top_k * 6) if terms else top_k
+        _, recent = await self.intel_repo.query_intel(since_ms=since_ms, min_score=5, limit=fetch_limit)
+        seen_ids = {int(c["id"]) for c in candidates}
+        fallback_ids: set[int] = set()
+        for item in recent:
+            if len(candidates) >= top_k:
+                break
+            if int(item["id"]) in seen_ids:
+                continue
+            if terms and not self._matches_content_terms(item, terms):
+                continue
+            candidates.append({**item, "bm25_score": 0.0})
+            fallback_ids.add(int(item["id"]))
+            seen_ids.add(int(item["id"]))
+        return fallback_ids
+
+    async def retrieve_for_ask(
+        self,
+        query: str,
+        top_k: int = 8,
+        *,
+        now_ms: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Retrieve FTS5+LIKE candidates with alias expansion & recency fallback, then re-rank."""
+        ref_ms = now_ms if now_ms is not None else now_utc_ms()
+        expanded_q = self._expand_aliases_in_query(query)
+        candidates = await self.intel_repo.search_fts_or_like(expanded_q, limit=max(30, top_k * 3))
+
+        window_hours = self._recency_window_hours(query)
+        terms = self._content_terms(expanded_q)
+        fallback_ids: set[int] = set()
+        if window_hours is not None and len(candidates) < 3 and hasattr(self.intel_repo, "query_intel"):
+            fallback_ids = await self._append_recency_fallback(
+                candidates, terms=terms, top_k=top_k, window_hours=window_hours, ref_ms=ref_ms
+            )
+
+        if not candidates:
+            return []
+
+        fts_scores = [float(c["bm25_score"]) for c in candidates if float(c.get("bm25_score", 0.0)) < 0.0]
+        best_bm25 = min(fts_scores) if fts_scores else 0.0
+        worst_bm25 = max(fts_scores) if fts_scores else 0.0
+
+        scored: list[tuple[float, int, dict[str, Any]]] = []
+        for item in candidates:
+            item_id = int(item["id"])
+            raw_bm25 = float(item.get("bm25_score", 0.0))
+            if raw_bm25 < 0.0:
+                bm25_norm = (
+                    1.0
+                    if best_bm25 == worst_bm25
+                    else 0.3 + 0.7 * (worst_bm25 - raw_bm25) / (worst_bm25 - best_bm25)
+                )
+            elif item_id in fallback_ids:
+                bm25_norm = 0.15
+            else:
+                bm25_norm = 0.5
+            age_days = max(0.0, (ref_ms - int(item["published_at_ms"])) / 86_400_000.0)
+            recency = math.exp(-age_days / 30.0)
+            importance = float(item["importance_score"]) / 10.0
+            rank_score = 0.55 * bm25_norm + 0.25 * importance + 0.20 * recency
+            item_copy = dict(item)
+            item_copy["rank_score"] = round(rank_score, 4)
+            scored.append((rank_score, int(item["published_at_ms"]), item_copy))
+
+        scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
+        return [row[2] for row in scored[:top_k]]
+
+    async def get_entry_for_deep_ask(self, intel_id: int) -> dict[str, Any] | None:
+        """Load one intel entry with its full raw_text/comments for /ask #<id>."""
+        return await self.intel_repo.get_entry_with_raw(intel_id)
+
+    async def get_story_for_deep_ask(
+        self, story_code: str, *, uk_date: str | None = None
+    ) -> dict[str, Any] | None:
+        """Load a digest story (E3/M2) with up to 6 linked raw entries for /ask deep-dive."""
+        if self.story_repo is None:
+            return None
+        story = await self.story_repo.get_story_by_code(story_code, uk_date=uk_date)
+        if not story:
+            return None
+        if story.get("entry_ids"):
+            story["linked_entries"] = await self.intel_repo.get_entries_with_raw(story["entry_ids"][:6])
+        return story

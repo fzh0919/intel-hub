@@ -1,0 +1,16 @@
+# Optional. Copy to docker-compose.override.yml to join a shared network
+# so sibling containers can call http://intel-hub:8100/api/v1.
+# Create the network once with: docker network create shared-net
+services:
+  intel-hub:
+    networks:
+      - default
+      - shared-net
+    # Optional LAN/VPN access for edge pushers. Bind ONE private IP only.
+    # NEVER map to 0.0.0.0 (a bare "8100:8100" does exactly that).
+    # ports:
+    #   - "192.168.1.10:8100:8100"
+
+networks:
+  shared-net:
+    external: true

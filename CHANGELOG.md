@@ -1,0 +1,72 @@
+# Changelog
+
+All notable changes to Intel Hub are documented here, newest first. From `0.4.0` on, every release has a full entry; earlier versions are summarized in the [timeline](#before-040) below.
+
+## [0.4.0] - 2026-12-12
+
+First public release. The code was made provider-neutral and every per-deployment setting moved into templates.
+
+### Breaking
+
+- **LLM variables renamed.** Use `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL` (all required, no defaults) and the optional `LLM_SYNTHESIS_MODEL`. The previous vendor-named variables are no longer read.
+- **Built-in LLM host allowlist removed**, together with its opt-in variable. `LLM_BASE_URL` must still use `https://`, must not contain credentials, and must use a hostname, not a raw IP address (now with no override). This is a looser check than an allowlist; see [ADR 0004](./docs/adr/0004-outbound-only-public-surface.md).
+- **Tavily keys in one variable.** `TAVILY_API_KEYS` takes any number of comma-separated keys; the two single-key variables are no longer read.
+- **`config.yaml` is no longer tracked.** Copy [`config.example.yaml`](./config.example.yaml) to `config.yaml`. Startup now fails if the file is missing, or is a directory (which Docker creates when a bind source does not exist), instead of running with empty defaults.
+- **Compose runs standalone.** `docker-compose.yml` no longer requires an external network. To share the API with other containers or a private address, copy [`docker-compose.override.example.yml`](./docker-compose.override.example.yml) to `docker-compose.override.yml`.
+
+### Added
+
+- `LLM_SESSION_HEADER`: optional header name that carries a per-task id (`intel-hub-<stage>-<12 hex>`) on every LLM request, for relays that use one. Validated as a bare header name at startup.
+- `config.example.yaml` with a neutral starter set of three mainstream feeds per topic; the tests validate this file so it stays loadable.
+- `docker-compose.override.example.yml` for joining a shared network or binding one private IP.
+- CI: `compileall`, the offline test suite and the architecture gate on every push to `main` and every pull request, on the Python version in `.python-version`.
+- A test that keeps the version in `pyproject.toml` equal to `src/version.py`.
+- Public documentation: this changelog in English, [`docs/`](./docs/) guides, [ADRs](./docs/adr/), [`SECURITY.md`](./SECURITY.md), MIT [`LICENSE`](./LICENSE).
+- Community files: [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md) (Contributor Covenant 2.1), issue and pull request templates; package metadata (license, authors, project links) in `pyproject.toml`.
+
+### Known limitations
+
+- The container still runs as root; a non-root user is planned for `0.4.1` (see [`SECURITY.md`](./SECURITY.md#known-limitations)).
+
+### Changed
+
+- One version source (`src/version.py`); one User-Agent string `intel-hub/<version>` for all collectors.
+- `pyproject.toml` dependencies match `requirements.txt`; `requires-python` is `>=3.12,<3.13` (the Docker image and `.python-version` still pin `3.12.13`).
+- The LLM client and all user-facing text say "LLM" instead of naming a vendor or model.
+- `config.yaml` is mounted with `create_host_path: false`, meant to stop Compose from creating a directory in its place. Some Compose releases ignore this option ([docker/compose#13602](https://github.com/docker/compose/issues/13602)); the application's own startup check is the reliable guard.
+- `AGENTS.md` rewritten for public use, with the same laws and layer rules.
+
+### Fixed
+
+- An unset `pipeline.prompt_version` labelled new rows `v1` while the prompts are at `v3`; the default is now the real prompt version.
+- `youtube-transcript-api` minimum raised to `1.0`; the YouTube collector uses the 1.x API.
+
+### Removed
+
+- The unused `topics` key from the config model (an existing `topics:` key is ignored).
+- The Chinese developer and user guides, replaced by the English documents in `docs/`.
+
+### Upgrading from 0.3.x
+
+1. In `.env`, add the `LLM_*` variables and `TAVILY_API_KEYS`. Old variables are ignored, so you can keep them until the new version runs.
+2. Back up `config.yaml` **before** pulling: the commit that stops tracking it deletes it from existing checkouts. Restore it afterwards as an untracked file.
+3. If the container joined an external network, move that into `docker-compose.override.yml`.
+4. `docker compose up -d --build`, then `docker compose exec intel-hub python -m src.healthcheck`.
+
+## Before 0.4.0
+
+These versions were developed privately; their history was not published. Dates are from the original commits.
+
+| Version | Date | Highlights |
+| :--- | :--- | :--- |
+| 0.3.1 | 2026-12-09 | Evening digest split into floating deep stories (guaranteed minimum per topic) and a short "briefs" column; photos for deep stories chosen by a vision-capable model; rule-based fallback when story selection fails; full serif font for the offline HTML. |
+| 0.3.0 | 2026-12-08 | Self-contained offline HTML briefings with subsetted embedded fonts, sent as a Telegram document; `/digest text` and resend. |
+| 0.2.3 | 2026-12-07 | Scoring recalibrated (prompts `v3`); Hacker News comments as community context for evening stories; fairer allocation of source links per story. |
+| 0.2.2 | 2026-12-07 | Larger evening candidate pool; `digest_eligible` to keep signal-only sources out of daily briefings; retired unused topics; read-only funnel statistics script. |
+| 0.2.1 | 2026-12-07 | Morning brief clusters stories across sources from full text, with looser length limits and a retry-or-degrade policy. |
+| 0.2.0 | 2026-12-06 | Editorial briefing engine: four topics, 07:15 morning brief, 20:00 evening deep digest with web verification, Sunday weekly review, story-aware `/ask`. |
+| 0.1.4 | 2026-12-06 | Reliability, security and retrieval hardening: atomic dedup, safer redirects, idempotent extraction, tighter architecture gate. |
+| 0.1.3 | 2026-12-06 | Time anchor in prompts; real-time web search for `/ask`; delivery and lifecycle fixes. |
+| 0.1.2 | 2026-12-06 | More technology sources; staggered per-source collection; peak-window worker pacing. |
+| 0.1.1 | 2026-12-06 | Readable Chinese output and paginated `/ask`; RSS hardening and `/sources` diagnostics. |
+| 0.1.0 | 2026-12-06 | First working version: L0–L5 layers, SQLite WAL + FTS5, SSRF-safe collectors, LLM funnel with reserved budget, internal API, Telegram bot, scheduler, offline tests and architecture gate. |

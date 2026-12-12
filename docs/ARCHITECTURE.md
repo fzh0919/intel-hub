@@ -1,0 +1,83 @@
+# Architecture
+
+Intel Hub is a single Python 3.12 `asyncio` process in one container, with one SQLite database. This page covers how it is layered, what it stores, how the LLM budget is spent, how it degrades, and how it defends itself. The reasons behind the main choices are recorded as [ADRs](./adr/).
+
+## Layers
+
+Code under `src/` is split into six layers. A layer may import only from the layers listed as allowed; [`scripts/audit_arch.py`](../scripts/audit_arch.py) enforces this with an AST check, along with file and function size limits and a ban on silently swallowed exceptions. CI runs it on every push to `main` and every pull request ([ADR 0005](./adr/0005-machine-checkable-guardrails-for-ai-code.md)).
+
+| Layer | Paths | Role | May import |
+| :--- | :--- | :--- | :--- |
+| L0 | `config.py`, `version.py`, `redaction.py`, `common/` | Settings validation, URL and text canonicalization, shared schemas | stdlib, third-party |
+| L1 | `storage/db/`, `storage/markdown_archive.py` | SQLite repositories, Markdown and HTML archive writer | L0 |
+| L2 | `collectors/` | Plain-text collectors, SSRF-safe HTTP transport, per-source circuit breaker | L0, L1 health repo |
+| L3 | `engine/` | Deduplication, rate limiter and budget, entity normalization, retrieval | L0–L1 |
+| L4 | `pipeline/` | LLM client, triage and extraction, briefings, weekly review, `/ask`, enrichment, HTML rendering | L0–L3 |
+| L5 | `bot/`, `api/`, `scheduler.py`, `ops_notifier.py`, `healthcheck.py`, `main.py` | Telegram bot, internal HTTP API, scheduler, alerts, wiring | L0–L4; no SQL in `bot/` or `api/`, no business logic in route handlers |
+
+## Data flow
+
+1. **Collect (0 tokens).** The scheduler runs a collection sweep; each due source is fetched, normalized to plain text and passed to deduplication. URLs from Telegram (`/add`) and `POST /api/v1/ingest` take the same path.
+2. **Deduplicate (0 tokens).** An item is dropped if its canonical URL hash (tracking parameters removed, YouTube URLs reduced to the video id) or its normalized content hash already exists. New items enter `raw_items` as `PENDING`.
+3. **Triage and extract (general budget).** The worker scores each item from 1 to 10. Items below `triage_min_score` become `REJECTED`; the rest become `TRIAGED` and are then extracted into a structured entry with summary, stance and normalized entities (`EXTRACTED`). Repeated failures end in `FAILED`.
+4. **Brief (reserved budget).** Morning, evening and weekly jobs read extracted entries through a cursor, not a "last 24 hours" query (see below), and write stories, Markdown and HTML.
+5. **Serve.** `/ask` and the read API query the archive with SQLite FTS5 plus a `LIKE` fallback.
+
+## Data model
+
+One SQLite file in WAL mode with `busy_timeout`. All writes go through a single async lock; reads use separate read-only connections. Timestamps are stored as UTC epoch milliseconds and converted to `Europe/London` only for display and schedule boundaries. Schema changes are additive only (`CREATE TABLE IF NOT EXISTS`, add missing columns); tables are never dropped.
+
+| Table | Holds |
+| :--- | :--- |
+| `raw_items` | Original plain text and its state machine. Both `published_at_ms` (source time) and `ingested_at_ms` (arrival time), plus dedup hashes. Raw text is cleared after the retention period; the row stays. |
+| `intel_entries` | LLM extraction output, tagged with `model_name` and `prompt_version`, and the `digest_id` of the evening digest that used it. |
+| `intel_fts` | FTS5 full-text index over entries. |
+| `item_entities` | Normalized entities (`TICKER`, `COMPANY`, `MACRO`, `TECH`, `TOPIC`) per entry, with sentiment. |
+| `digest_runs` | One row per briefing run key (`YYYY-MM-DD-am` / `-pm`), for idempotency and resend. |
+| `digest_stories` | Stories (`M1…`, `E1…`) with facts, perspectives, community text, web sources and tier (`deep` / `brief`). |
+| `weekly_reviews` | Weekly storyline reviews. |
+| `source_health` | Per-source last success, consecutive failures and cooldown (circuit breaker). |
+| `llm_usage_logs` | Per-call requests and tokens by stage, used for the daily budget and `/quota`. |
+
+**Cursor briefings.** The evening digest picks from entries whose `digest_id` is still unassigned and claims the ones it uses, so a late or re-run digest neither skips nor repeats items. The morning brief reads without claiming. A run key that already exists in `digest_runs` is not synthesized again. See [ADR 0003](./adr/0003-raw-vs-extracted-and-bitemporal.md).
+
+## LLM budget
+
+[`src/engine/rate_limiter.py`](../src/engine/rate_limiter.py) puts every LLM call through two gates ([ADR 0001](./adr/0001-zero-token-collection-and-budgeted-llm.md)):
+
+- **Rate:** a token bucket at `LLM_MAX_RPM`. When both kinds of call are waiting, reserved stages go first.
+- **Daily budget:** request and token budgets reset at UTC midnight. General stages (`triage`, `extract*`) may use only `1 − LLM_RESERVED_BUDGET_RATIO` of the day. Reserved stages (`morning_brief`, `digest_*`, `weekly_meta`, `qa`, `photo_curate`) may use the whole budget, and `/ask` stops short of a floor kept for the scheduled digest.
+
+Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An upstream `429` with a long `Retry-After` puts the whole limiter into a cooldown (capped at one hour).
+
+## Degradation
+
+| Missing or failing | Behaviour |
+| :--- | :--- |
+| `TAVILY_API_KEYS` empty | Web search is disabled. `/ask` answers from the archive only; evening stories use extracted content without web verification. |
+| All Tavily keys exhausted | Same as above until the next month. |
+| `OPS_NOTIFY_URL` empty | Alerts are not sent (logged only). |
+| `html_evening_images_enabled: false`, or the synthesis model cannot read images | Evening HTML has no photos. |
+| `html_briefing_enabled: false` | Briefings are sent as Telegram text messages. |
+| Reddit or GitHub credentials empty | Anonymous access with lower rate limits. |
+| A source keeps failing | Its circuit breaker puts it in cooldown; other sources continue; an alert is sent past the threshold. |
+| LLM story selection fails in the evening | Rule-based fallback: a guaranteed minimum of deep stories plus rule-only short items, with an alert. |
+| Daily budget exhausted | Background work stops until UTC midnight; reserved stages keep their share. |
+
+## Security model
+
+| Threat | Mechanism | Where |
+| :--- | :--- | :--- |
+| SSRF through a fetched URL or redirect | Resolve the host and connect only to globally routable IPs (private, loopback, link-local, CGNAT `100.64.0.0/10`, multicast and unspecified rejected), checked at connect time; ports 80/443 only; text MIME types only; 2 MiB body cap (the evening photo fetcher accepts image MIME types with its own size cap, `pipeline/photo_fetcher.py`); at most 3 redirects, each re-validated | `collectors/http_safe.py` |
+| Prompt injection in fetched text | All external text is wrapped in `<untrusted_content id="<nonce>">`; literal delimiter tags in the content are neutralized; the LLM has no tools; outputs are parsed as JSON and validated with strict Pydantic schemas; exception: the evening `photo_curate` step passes image captions and credits in plain tag delimiters, and its output is still schema-validated | `common/text_norm.py`, `pipeline/prompts.py`, `pipeline/llm_client.py`, `pipeline/photo_curator.py` |
+| Exposed inbound surface | Telegram long polling only; the API is exposed on the container network, optionally on one private address; the bot only answers one user's private chat | `bot/`, `docker-compose*.yml` |
+| Token misuse | Separate ingest and read tokens, both ≥ 32 characters and different, compared with `hmac.compare_digest` | `api/auth.py`, `config.py` |
+| Credential or traffic leak to the LLM endpoint | `LLM_BASE_URL` must be HTTPS, without userinfo, with a hostname | `config.py` |
+| Secrets in logs or alerts | Known secrets, bearer tokens, Telegram bot URLs and key-like query parameters are masked | `redaction.py` |
+| Container privileges | **Known limitation:** the image runs as root inside the container. A non-root user is planned for `0.4.1`; existing installs will need a one-time ownership change of `data/` | `Dockerfile` |
+
+See [ADR 0002](./adr/0002-treat-fetched-content-as-hostile.md) and [ADR 0004](./adr/0004-outbound-only-public-surface.md).
+
+## Lifecycle
+
+Every component that owns an HTTP client or background task exposes `async def close()`. On `SIGTERM` or `SIGINT`, [`src/main.py`](../src/main.py) closes them in reverse start order: API server → bot → scheduler → worker → collectors → web search → LLM client → Telegram client → alert notifier → database. A failing step is logged and the remaining steps still run.

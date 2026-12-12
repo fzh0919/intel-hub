@@ -1,0 +1,33 @@
+services:
+  intel-hub:
+    build: .
+    container_name: intel-hub
+    restart: unless-stopped
+    mem_limit: 2g
+    stop_grace_period: 30s
+    env_file:
+      - .env
+    environment:
+      - TZ=Europe/London
+    volumes:
+      - ./data:/app/data
+      # Fails fast if config.yaml is missing instead of creating a directory in its place.
+      - type: bind
+        source: ./config.yaml
+        target: /app/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    expose:
+      - "8100"
+    healthcheck:
+      test: ["CMD", "python", "-m", "src.healthcheck"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
