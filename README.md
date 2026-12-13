@@ -77,6 +77,7 @@ Self-hosted LLM news digests are a crowded space. A few well-documented examples
 ```bash
 cp .env.example .env                  # fill in LLM_*, TELEGRAM_*, and two different 32+ char API tokens
 cp config.example.yaml config.yaml    # optional: edit sources
+mkdir -p data && sudo chown 10001:10001 data   # container runs as UID/GID 10001
 docker compose up -d --build
 docker compose exec intel-hub python -m src.healthcheck
 ```

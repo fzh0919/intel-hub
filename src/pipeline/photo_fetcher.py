@@ -27,6 +27,7 @@ except ImportError:  # pragma: no cover - exercised only in Pillow-less environm
     PILLOW_AVAILABLE = False
 
 IMAGE_ALLOWED_MIMES = frozenset({"image/jpeg", "image/jpg", "image/png", "image/webp"})
+_ALLOWED_PIL_FORMATS = ("JPEG", "PNG", "WEBP")
 MAX_ARTICLE_HTML_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS = 1_500_000, 3 * 1024 * 1024, 40_000_000
 MIN_IMAGE_WIDTH, MIN_IMAGE_HEIGHT, MIN_ASPECT, MAX_ASPECT = 480, 270, 1.0, 2.6
 _REJECT_URL_TOKENS = ("logo", "avatar", "favicon", "badge", "icon", "placeholder", "default-share", "sprite")
@@ -158,7 +159,7 @@ def validate_and_build_candidate(
     try:
         buffer = io.BytesIO(raw_bytes)
         buffer.seek(0)
-        with Image.open(buffer) as im:
+        with Image.open(buffer, formats=_ALLOWED_PIL_FORMATS) as im:
             width, height = im.size
             if width * height > MAX_IMAGE_PIXELS:
                 logger.debug("Photo rejected (over pixel limit): %s", image_url[:80])
@@ -191,7 +192,7 @@ def crop_and_encode_webp(
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     buffer = io.BytesIO(raw_bytes)
     buffer.seek(0)
-    with Image.open(buffer) as im:
+    with Image.open(buffer, formats=_ALLOWED_PIL_FORMATS) as im:
         if im.width * im.height > MAX_IMAGE_PIXELS:
             raise ValueError("image exceeds pixel limit")
         im.seek(0)

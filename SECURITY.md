@@ -22,10 +22,7 @@ Intel Hub fetches untrusted web content and passes it to an LLM, so most of its 
 - **Split API tokens.** Write (`INTEL_INGEST_TOKEN`) and read (`INTEL_READ_TOKEN`) tokens must be different, at least 32 characters, and are compared in constant time.
 - **LLM egress checks.** `LLM_BASE_URL` must use `https://`, must not contain credentials, and must use a hostname rather than a raw IP address.
 - **Secret redaction.** Known secrets, bearer tokens and Telegram bot URLs are masked in logs and alert payloads.
-
-## Known limitations
-
-- **The container runs as root.** The image has no unprivileged user yet. Running as a non-root user is planned for `0.4.1`; existing installs will need a one-time ownership change of the `data/` directory.
+- **Non-root container.** The image runs as an unprivileged user (UID/GID `10001`), with all Linux capabilities dropped and `no-new-privileges` enabled in `docker-compose.yml`.
 
 ## Out of scope
 

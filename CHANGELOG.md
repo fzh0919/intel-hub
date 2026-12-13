@@ -2,11 +2,27 @@
 
 All notable changes to Intel Hub are documented here, newest first. From `0.4.0` on, every release has a full entry; earlier versions are summarized in the [timeline](#before-040) below.
 
-## [Unreleased]
+## [0.4.1] - 2026-12-13
+
+### Security
+
+- Raised `Pillow` requirement to `>=13.0,<14.0` (resolves Dependabot advisories affecting Pillow `<=12.3.0`, including `CVE-2026-112403`, `CVE-2026-112900` and `CVE-2026-112398`).
+- Restricted `PIL.Image.open` in `src/pipeline/photo_fetcher.py` to an explicit format allowlist (`JPEG`, `PNG`, `WEBP`).
+- The container now runs as an unprivileged user (`app`, UID/GID `10001`) instead of `root`; `docker-compose.yml` adds `cap_drop: [ALL]` and `security_opt: [no-new-privileges:true]`.
+
+### Added
+
+- `.github/dependabot.yml` for weekly automated `pip` and `github-actions` update pull requests.
 
 ### Changed
 
 - `AGENTS.md` is no longer published. The 0.4.0 version stays available at the `v0.4.0` tag; the mechanical rules are still enforced by `scripts/audit_arch.py`.
+
+### Upgrading from 0.4.0
+
+1. Stop the running `0.4.0` container first so it cannot write new root-owned files while ownership changes: `docker compose down`.
+2. On the host, hand ownership of `./data` to UID/GID `10001` once: `sudo chown -R 10001:10001 ./data` (and ensure `config.yaml` is readable by that user, e.g. `chmod 644 config.yaml`).
+3. Rebuild and start: `docker compose up -d --build`, then `docker compose exec intel-hub python -m src.healthcheck`.
 
 ## [0.4.0] - 2026-12-12
 

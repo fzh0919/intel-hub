@@ -123,6 +123,16 @@ class CropEncodeTests(unittest.TestCase):
         uri, _len, _w, _h = crop_and_encode_webp(image_bytes(size=(1200, 800), exif=exif), focal_x=1.0, focal_y=0.0)
         self.assertEqual(len(_decode_data_uri(uri).getexif()), 0)
 
+    def test_rejects_non_allowlisted_pillow_format(self) -> None:
+        bmp = image_bytes("BMP", (800, 450))
+        with self.assertRaises(OSError):
+            crop_and_encode_webp(bmp)
+        with patch("src.pipeline.photo_fetcher.detect_image_magic", return_value="jpeg"):
+            cand = validate_and_build_candidate(
+                bmp, image_url="https://example.com/a.bmp", article_url="https://example.com/a",
+                credit="BBC", source_caption="caption")
+        self.assertIsNone(cand)
+
 
 class FetchCandidatesTests(unittest.IsolatedAsyncioTestCase):
     def _handler(self, image_mime: str = "image/jpeg"):

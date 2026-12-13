@@ -74,7 +74,7 @@ Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An 
 | Token misuse | Separate ingest and read tokens, both ≥ 32 characters and different, compared with `hmac.compare_digest` | `api/auth.py`, `config.py` |
 | Credential or traffic leak to the LLM endpoint | `LLM_BASE_URL` must be HTTPS, without userinfo, with a hostname | `config.py` |
 | Secrets in logs or alerts | Known secrets, bearer tokens, Telegram bot URLs and key-like query parameters are masked | `redaction.py` |
-| Container privileges | **Known limitation:** the image runs as root inside the container. A non-root user is planned for `0.4.1`; existing installs will need a one-time ownership change of `data/` | `Dockerfile` |
+| Container privileges | Runs as unprivileged user `app` (UID/GID `10001`); `docker-compose.yml` drops all Linux capabilities (`cap_drop: [ALL]`) and sets `no-new-privileges:true`; the application writes only to `/app/data` and `/tmp`, while `/app` code and fonts are read-only to it | `Dockerfile`, `docker-compose.yml` |
 
 See [ADR 0002](./adr/0002-treat-fetched-content-as-hostile.md) and [ADR 0004](./adr/0004-outbound-only-public-surface.md).
 
