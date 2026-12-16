@@ -26,7 +26,7 @@ cp config.example.yaml config.yaml
 | :--- | :---: | :--- | :--- |
 | `LLM_API_KEY` | Yes | — | At least 8 characters; placeholder values such as `your_…` are rejected. |
 | `LLM_BASE_URL` | Yes | — | Base URL of an OpenAI-compatible API, e.g. `https://api.example.com/v1`. Must use `https://`, must not contain `user:pass@`, and must use a hostname, not a raw IP address. A trailing `/` is removed. |
-| `LLM_MODEL` | Yes | — | Model for the background worker (triage and extraction). |
+| `LLM_MODEL` | Yes | — | Model for the background worker (triage and extraction) and HTML bilingual translation. |
 | `LLM_SYNTHESIS_MODEL` | No | `LLM_MODEL` | Model for briefings, the weekly review and `/ask`. Must accept image input if evening photos are enabled. |
 | `LLM_SESSION_HEADER` | No | empty (off) | If set, every request carries this HTTP header with a per-task id `intel-hub-<stage>-<12 hex>`. Some relays use such a header for caching or tracing. Must be a bare header name (`A–Z`, `a–z`, `0–9`, `-`). |
 

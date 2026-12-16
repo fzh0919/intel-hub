@@ -2,7 +2,7 @@
 
 All notable changes to Intel Hub are documented here, newest first. From `0.4.0` on, every release has a full entry; earlier versions are summarized in the [timeline](#before-040) below.
 
-## [Unreleased]
+## [0.4.2] - 2026-12-16
 
 ### Added
 
