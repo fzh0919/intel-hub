@@ -21,6 +21,7 @@ from src.pipeline.html_renderer import (
     render_evening_html,
     render_morning_html,
 )
+from src.pipeline.html_translator import translate_evening_stories, translate_morning_sections
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +173,35 @@ def evening_text_blob(stories: list[dict[str, Any]], *, target_date: str = "") -
     return " ".join(disp_parts), "\n".join(body_parts)
 
 
+def _can_translate(enabled: bool, llm_client: Any | None, archive: Any) -> bool:
+    return enabled and llm_client is not None and callable(getattr(archive, "write_html", None))
+
+
+async def _morning_translations(
+    llm_client: Any, sections: list[dict[str, Any]], concurrency: int, phase_deadline_mono: float | None,
+) -> dict[str, dict[str, Any]]:
+    try:
+        return await translate_morning_sections(
+            llm_client=llm_client, sections=sections, concurrency=concurrency,
+            phase_deadline_mono=phase_deadline_mono)
+    except Exception as exc:  # translation must never cost us the Chinese HTML
+        logger.warning("Morning HTML translation failed; rendering Chinese only: %s", type(exc).__name__)
+        return {}
+
+
+async def _evening_translations(
+    llm_client: Any, stories: list[dict[str, Any]], photos_by_code: dict[str, dict[str, Any]] | None,
+    concurrency: int, phase_deadline_mono: float | None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    try:
+        return await translate_evening_stories(
+            llm_client=llm_client, stories=stories, photos_by_code=photos_by_code,
+            concurrency=concurrency, phase_deadline_mono=phase_deadline_mono)
+    except Exception as exc:  # translation must never cost us the Chinese HTML
+        logger.warning("Evening HTML translation failed; rendering Chinese only: %s", type(exc).__name__)
+        return {}, {}
+
+
 async def render_morning_issue(
     *,
     run_key: str,
@@ -185,14 +215,22 @@ async def render_morning_issue(
     archive: Any,
     fallback_chunks: list[str],
     degraded_topics: list[str] = (),
+    bilingual_enabled: bool = False,
+    llm_client: Any | None = None,
+    concurrency: int = 3,
+    phase_deadline_mono: float | None = None,
 ) -> tuple[list[str], Path | None]:
     """Render, persist and summarise the morning HTML; fall back on any error."""
+    translations: dict[str, dict[str, Any]] = {}
+    if _can_translate(bilingual_enabled, llm_client, archive):
+        translations = await _morning_translations(llm_client, sections, concurrency, phase_deadline_mono)
     try:
         display, body = morning_text_blob(sections, target_date=target_date)
         font_css = await embedded_font_css(display, body, fonts_dir, embed_fonts)
         html_doc = render_morning_html(
             run_key=run_key, target_date=target_date, sections=sections, stories=stories,
-            entries_by_id=entries_by_id, funnel_stats=funnel_stats, font_css=font_css)
+            entries_by_id=entries_by_id, funnel_stats=funnel_stats, font_css=font_css,
+            translations_by_code=translations)
         html_path = archive.write_html(run_key, html_doc)
         chunks = render_concise_telegram_chunks(
             edition="morning", target_date=target_date, stories=stories,
@@ -216,15 +254,25 @@ async def render_evening_issue(
     fallback_chunks: list[str],
     degraded_topics: list[str] = (),
     photos_by_code: dict[str, dict[str, Any]] | None = None,
+    bilingual_enabled: bool = False,
+    llm_client: Any | None = None,
+    concurrency: int = 3,
+    phase_deadline_mono: float | None = None,
 ) -> tuple[list[str], Path | None]:
     """Render, persist and summarise the evening HTML; fall back on any error."""
+    translations: dict[str, dict[str, Any]] = {}
+    captions_en: dict[str, str] = {}
+    if _can_translate(bilingual_enabled, llm_client, archive):
+        translations, captions_en = await _evening_translations(
+            llm_client, stories, photos_by_code, concurrency, phase_deadline_mono)
     try:
         display, body = evening_text_blob(stories, target_date=target_date)
         font_css = await embedded_font_css(display, body, fonts_dir, embed_fonts)
         html_doc = render_evening_html(
             run_key=run_key, target_date=target_date, stories=stories,
             entries_by_id=entries_by_id, funnel_stats=funnel_stats, font_css=font_css,
-            photos_by_code=photos_by_code)
+            photos_by_code=photos_by_code, translations_by_code=translations,
+            photo_captions_en=captions_en)
         html_path = archive.write_html(run_key, html_doc)
         chunks = render_concise_telegram_chunks(
             edition="evening", target_date=target_date, stories=stories,

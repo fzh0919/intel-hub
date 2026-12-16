@@ -99,7 +99,21 @@ def _as_int(value: Any) -> int:
         return 0
 
 
-def _render_figures(blocks: dict[str, Any]) -> str:
+def bi_block(zh_html: str, en_html: str, bilingual: bool = True) -> str:
+    """Pair two pre-rendered blocks for the ZH/EN toggle; without English the block is hidden in EN."""
+    if not en_html:
+        return f'<div class="lang-zh">{zh_html}</div>' if bilingual and zh_html else zh_html
+    return f'<div class="lang-zh">{zh_html}</div><div class="lang-en">{en_html}</div>'
+
+
+def _render_figures(blocks: dict[str, Any], en_blocks: dict[str, Any] | None = None,
+                    bilingual: bool = False) -> str:
+    zh = _figures_html(blocks)
+    has_en = bool(zh and en_blocks and en_blocks.get("key_figures"))
+    return bi_block(zh, _figures_html(en_blocks) if has_en else "", bilingual)
+
+
+def _figures_html(blocks: dict[str, Any]) -> str:
     valid = []
     for item in _get(blocks, "key_figures") or []:
         num, label = str(_get(item, "num") or "").strip(), str(_get(item, "label") or "").strip()
@@ -123,7 +137,7 @@ def _render_figures(blocks: dict[str, Any]) -> str:
     return f'<div class="figs-wrap"><div class="figs">{"".join(cells)}</div>{note_html}</div>'
 
 
-def _render_proportion(block: Any) -> str:
+def _render_proportion(block: Any, lang: str = "zh") -> str:
     segments: list[tuple[float, str, Any]] = []
     for segment in _get(block, "segments") or []:
         try:
@@ -154,23 +168,26 @@ def _render_proportion(block: Any) -> str:
             f'{bars}{mark}</div><div class="prop-labs">{labels}</div>{caption}</figure>')
 
 
-def _render_cascade(block: Any) -> str:
+def _render_cascade(block: Any, lang: str = "zh") -> str:
+    en = lang == "en"
     steps = []
     for index, step in enumerate(_get(block, "steps") or [], start=1):
         text = _esc(_get(step, "text"))
         if not text:
             continue
         inferred = bool(_get(step, "inferred"))
-        prefix, cls = ("推断 · " if inferred else ""), (' class="inferred"' if inferred else "")
+        prefix = ("Inferred · " if en else "推断 · ") if inferred else ""
+        cls = ' class="inferred"' if inferred else ""
         steps.append(f'<li{cls}><span class="cas-no">{index:02d} · {prefix}'
                      f'{_esc(_get(step, "label"))}</span><p>{text}</p></li>')
     if len(steps) < 2:
         return ""
-    return (f'<div class="ed-block"><h4 class="block-head">{_esc(_get(block, "title") or "传导路径")}'
+    return (f'<div class="ed-block"><h4 class="block-head">{_esc(_get(block, "title") or ("Cascade" if en else "传导路径"))}'
             f'</h4><ol class="cas-list">{"".join(steps)}</ol></div>')
 
 
-def _render_timeline(block: Any) -> str:
+def _render_timeline(block: Any, lang: str = "zh") -> str:
+    en = lang == "en"
     items = []
     for node in _get(block, "items") or []:
         text = _esc(_get(node, "text"))
@@ -178,16 +195,22 @@ def _render_timeline(block: Any) -> str:
             continue
         upcoming = bool(_get(node, "upcoming"))
         date = _esc(_get(node, "date"))
-        time_text = f"待观察 · {date}" if upcoming else date
+        time_text = f"{'Upcoming' if en else '待观察'} · {date}" if upcoming else date
         cls = ' class="upcoming"' if upcoming else ""
         items.append(f'<li{cls}><time>{time_text}</time><p>{text}</p></li>')
     if len(items) < 3:
         return ""
-    return (f'<div class="ed-block"><h4 class="block-head">{_esc(_get(block, "title") or "事件脉络")}'
+    return (f'<div class="ed-block"><h4 class="block-head">{_esc(_get(block, "title") or ("Timeline" if en else "事件脉络"))}'
             f'</h4><ol class="tl-list">{"".join(items)}</ol></div>')
 
 
-def _render_positions(block: Any) -> str:
+def _render_positions(block: Any, en_block: Any = None, bilingual: bool = False) -> str:
+    zh = _positions_html(block, "zh")
+    return bi_block(zh, _positions_html(en_block, "en") if zh and en_block else "", bilingual)
+
+
+def _positions_html(block: Any, lang: str) -> str:
+    en = lang == "en"
     valid = [row for row in (_get(block, "rows") or []) if _get(row, "actor") and _get(row, "summary")]
     if len(valid) < 2:
         return ""
@@ -199,17 +222,19 @@ def _render_positions(block: Any) -> str:
                      f'<div class="pos-what">{_esc(_get(row, "summary"))}</div></li>')
     core_gap = _esc(_get(block, "core_gap"))
     if core_gap:
-        cells.append(f'<li class="pos-gap"><div class="pos-who"><b>核心分歧</b></div>'
+        cells.append(f'<li class="pos-gap"><div class="pos-who"><b>{"Core Divide" if en else "核心分歧"}</b></div>'
                      f'<div class="pos-what">{core_gap}</div></li>')
-    return (f'<div class="ed-block"><h4 class="block-head">{_esc(_get(block, "title") or "各方立场")}'
+    return (f'<div class="ed-block"><h4 class="block-head">{_esc(_get(block, "title") or ("Positions" if en else "各方立场"))}'
             f'</h4><ul class="pos-list">{"".join(cells)}</ul></div>')
 
 
-def _render_primary(blocks: dict[str, Any]) -> str:
+def _render_primary(blocks: dict[str, Any], en_blocks: dict[str, Any] | None = None,
+                    bilingual: bool = False) -> str:
     """At most one primary graphic: proportion bar > cascade > timeline."""
     for key, renderer in (("proportion_bar", _render_proportion), ("cascade", _render_cascade),
                           ("timeline", _render_timeline)):
         block = _get(blocks, key)
         if block is not None and (rendered := renderer(block)):
-            return rendered
+            en_block = (en_blocks or {}).get(key)
+            return bi_block(rendered, renderer(en_block, "en") if en_block else "", bilingual)
     return ""

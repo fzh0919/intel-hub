@@ -247,7 +247,8 @@ async def _finalize_evening(
     html_evening_images_enabled: bool = False, html_evening_max_photos: int = 6,
     llm_client: LLMClient | None = None, concurrency: int = 3,
     enriched_by_code: dict[str, dict[str, list[dict[str, Any]]]] | None = None,
-    fonts_dir: Path | None = None, raw_repo: Any | None = None) -> dict[str, Any]:
+    fonts_dir: Path | None = None, raw_repo: Any | None = None,
+    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None) -> dict[str, Any]:
     full_md = _render_markdown(run_key, stories)
     archive_path = markdown_archive.write_daily(run_key, full_md)
     full_chunks = [chunk for position, topic in enumerate(ACTIVE_TOPICS, start=1)
@@ -270,7 +271,8 @@ async def _finalize_evening(
             run_key=run_key, target_date=target_date, stories=stories,
             entries_by_id=resolved_entries, funnel_stats=funnel, fonts_dir=fonts_dir,
             embed_fonts=html_embed_fonts, archive=markdown_archive, fallback_chunks=full_chunks,
-            photos_by_code=photos_by_code)
+            photos_by_code=photos_by_code, bilingual_enabled=html_bilingual_enabled,
+            llm_client=llm_client, concurrency=concurrency, phase_deadline_mono=phase_deadline_mono)
     if story_repo is not None:
         await story_repo.replace_run_stories(run_key, target_date, "evening", stories)
     cited_ids = list(dict.fromkeys(int(i) for story in stories for i in story["entry_ids"]))
@@ -454,6 +456,7 @@ async def run_daily_digest(
     fonts_dir: Path | None = None, raw_repo: Any | None = None, deep_max_per_topic: int | None = None,
     brief_max_per_topic: int | None = None, deep_max_total: int | None = None, exclude_entry_ids: Any = (),
     source_soft_cap: int | None = None,
+    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None,
 ) -> dict[str, Any]:
     """Run the 20:00 UK Evening Deep Digest with crash-safe 2-phase commit."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
@@ -498,4 +501,5 @@ async def run_daily_digest(
         html_evening_images_enabled=html_evening_images_enabled,
         html_evening_max_photos=html_evening_max_photos,
         llm_client=llm_client, concurrency=concurrency, enriched_by_code=enriched_by_code,
-        fonts_dir=fonts_dir, raw_repo=raw_repo)
+        fonts_dir=fonts_dir, raw_repo=raw_repo,
+        html_bilingual_enabled=html_bilingual_enabled, phase_deadline_mono=phase_deadline_mono)

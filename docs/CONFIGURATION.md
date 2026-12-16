@@ -167,6 +167,7 @@ All keys are optional; defaults are shown. Times are UK local time (`Europe/Lond
 | `evening_concurrency` | `3` | Parallel story writers. |
 | `html_briefing_enabled` | `true` | Send briefings as a self-contained offline `.html` file; `false` sends full-text Telegram messages. |
 | `html_embed_fonts` | `true` | Embed subsetted fonts in the HTML. |
+| `html_bilingual_enabled` | `true` | Add a Chinese/English toggle to the HTML briefings. Translation runs after synthesis on `LLM_MODEL` from the reserved budget (one call per evening deep story, one per topic for morning items and evening briefs); anything that fails or runs out of time is shown in Chinese only, and the English view says the translation is unavailable. `false` makes no extra calls. |
 | `html_evening_images_enabled` | `true` | Add photos to evening deep stories. Needs an image-capable `LLM_SYNTHESIS_MODEL`; `false` keeps the evening brief text-only. |
 | `html_evening_max_photos` | `6` | 0–8. |
 | `prompt_version` | `v3` | Recorded on every extracted entry. Change it only when you change the prompts. |

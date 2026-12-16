@@ -12,9 +12,10 @@ import re
 from typing import Any
 
 from src.pipeline.html_blocks import (
-    _as_int, _esc, _get, _link, _render_figures, _render_positions, _render_primary,
+    _as_int, _esc, _get, _render_figures, _render_positions, _render_primary,
     safe_http_url, source_label_from_url,
 )
+from src.pipeline.html_i18n import TOPIC_LABELS_EN, Loc, format_en_masthead_date, section_count_en
 from src.pipeline.html_styles import EDITORIAL_CSS, EDITORIAL_JS
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,7 @@ TOPIC_LABELS: dict[str, str] = {
     "finance": "金融与宏观", "tech_ai": "AI 与互联网"}
 TOPIC_ORDER: tuple[str, ...] = ("headlines", "politics", "finance", "tech_ai")
 _PARTS_SPLIT = re.compile(r"\n+")
+_ZH_ONLY = Loc()
 _PHOTO_URI_RE = re.compile(r"^data:image/webp;base64,[A-Za-z0-9+/=]+$")
 _EMPTY_COMMUNITY = (
     "暂无显著社区讨论或独立分析师评论", "暂无显著社区讨论", "暂无独立分析师评论",
@@ -118,19 +120,19 @@ def _paragraph_html(text: Any, *, kicker: str | None = None) -> str:
     parts = [part for part in parts if part]
     if not parts:
         return ""
-    head = f'<h4 class="prose-kicker">{_esc(kicker)}</h4>' if kicker else ""
+    head = f'<h4 class="prose-kicker">{kicker}</h4>' if kicker else ""
     body = "".join(f"<p>{_esc(part)}</p>" for part in parts)
     return f'<div class="prose">{head}{body}</div>'
 
-def _community_html(text: Any) -> str:
+def _community_html(text: Any, head: str = "社区与专家声音", translated: bool = False) -> str:
     cleaned = clean_ai_opener(str(text or ""))
-    if len(cleaned) < 12 or any(sentinel in cleaned for sentinel in _EMPTY_COMMUNITY):
+    if not translated and (len(cleaned) < 12 or any(s in cleaned for s in _EMPTY_COMMUNITY)):
         return ""
     parts = [part.strip() for part in _PARTS_SPLIT.split(cleaned) if part.strip()]
     if not parts:
         return ""
     quotes = "".join(f"<blockquote>{_esc(part)}</blockquote>" for part in parts)
-    return f'<div class="ed-block comm-block"><h4 class="block-head">社区与专家声音</h4>{quotes}</div>'
+    return f'<div class="ed-block comm-block"><h4 class="block-head">{head}</h4>{quotes}</div>'
 
 def _source_pairs(story: dict[str, Any], entries_by_id: dict[int, dict[str, Any]]) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
@@ -156,20 +158,26 @@ def _source_pairs(story: dict[str, Any], entries_by_id: dict[int, dict[str, Any]
                 row.get("url"))
     return pairs[:3]
 
-def _footer(story: dict[str, Any], entries_by_id: dict[int, dict[str, Any]], ask: str) -> str:
+def _footer(story: dict[str, Any], entries_by_id: dict[int, dict[str, Any]], ask: str, loc: Loc) -> str:
     pairs = _source_pairs(story, entries_by_id)
-    meta = f"<span>来源：{' · '.join(_link(label, url) for label, url in pairs)}</span>" if pairs else ""
+    meta = f"<span>{loc.ui('来源：', 'Sources: ')}{' · '.join(loc.link(label, url) for label, url in pairs)}</span>" if pairs else ""
     return (f'<footer class="story-foot"><div class="foot-meta">{meta}</div>'
             f'<button type="button" class="ask-inline" data-cmd="/ask {ask}">/ask {ask}</button></footer>')
 
-def _kicker(display: str, ask: str, topic: str, upgraded: bool = False, is_brief: bool = False) -> str:
-    flag = '<span class="kicker-flag">· 早报追踪</span>' if upgraded else ""
-    brief_flag = '<span class="kicker-brief">简讯</span>' if is_brief else ""
-    return (f'<div class="kicker"><button type="button" class="code-tap" data-cmd="/ask {ask}" '
-            f'title="点击复制 /ask {ask}">{display}</button>'
-            f'<span class="kicker-topic">{_esc(TOPIC_LABELS.get(topic, topic))}</span>{brief_flag}{flag}</div>')
+def _kicker(loc: Loc, display: str, ask: str, topic: str, upgraded: bool = False, is_brief: bool = False) -> str:
+    flag = f'<span class="kicker-flag">{loc.ui("· 早报追踪", "· Morning Follow-up")}</span>' if upgraded else ""
+    brief_flag = f'<span class="kicker-brief">{loc.ui("简讯", "Brief")}</span>' if is_brief else ""
+    if loc.failed(ask):
+        flag, brief_flag = loc.story_body(ask, flag), loc.story_body(ask, brief_flag)
+    return (f'<div class="kicker"><button type="button" class="code-tap" data-cmd="/ask {ask}"'
+            f'{loc.attr("title", f"点击复制 /ask {ask}", f"Copy /ask {ask}")}>{display}</button>'
+            f'<span class="kicker-topic">{_topic_label(loc, topic)}</span>{brief_flag}{flag}</div>'
+            f'{loc.fallback_note(ask)}')
 
-def _render_story_photo(photo: Any) -> str:
+def _topic_label(loc: Loc, topic: str) -> str:
+    return loc.ui(TOPIC_LABELS.get(topic, topic), TOPIC_LABELS_EN.get(topic, topic))
+
+def _render_story_photo(photo: Any, loc: Loc = _ZH_ONLY, ask: str = "") -> str:
     """Render a validated inline WebP figure, rejecting every other URI scheme."""
     if not isinstance(photo, dict):
         return ""
@@ -177,63 +185,71 @@ def _render_story_photo(photo: Any) -> str:
     width, height = _as_int(photo.get("width")), _as_int(photo.get("height"))
     if not _PHOTO_URI_RE.match(data_uri) or not (1 <= width <= 2000 and 1 <= height <= 2000):
         return ""
-    credit = _esc(photo.get("credit"))
-    credit_html = f'<span class="photo-credit">图：{credit}</span>' if credit else ""
     return (f'<figure class="story-photo"><img src="{data_uri}" width="{width}" height="{height}" '
-            f'decoding="async" alt="{_esc(photo.get("alt") or photo.get("caption"))}">'
-            f'<figcaption>{_esc(photo.get("caption"))}{credit_html}</figcaption></figure>')
+            f'decoding="async"{loc.alt(ask, photo.get("alt") or photo.get("caption"))}>'
+            f'{loc.figcaption(ask, photo.get("caption"), photo.get("credit"))}</figure>')
 
 def _render_brief_evening_story(story: dict[str, Any], entries_by_id: dict[int, dict[str, Any]],
-                                index: int) -> str:
+                                index: int, loc: Loc) -> str:
     display, ask = _code_parts(story.get("story_code"), index, "evening")
+    body = (f'<h3>{loc.field(ask, "headline", story.get("headline"))}</h3>'
+            + loc.prose(ask, "facts_text", story.get("facts_text"), lambda text, _: _paragraph_html(text)))
     parts = [
         f'<article class="story brief-story" id="story-{ask}">',
-        _kicker(display, ask, _topic_of(story), bool(story.get("upgraded_from_morning")), is_brief=True),
-        f'<h3>{_esc(story.get("headline"))}</h3>',
-        _paragraph_html(story.get("facts_text")),
-        _footer(story, entries_by_id, ask),
+        _kicker(loc, display, ask, _topic_of(story), bool(story.get("upgraded_from_morning")), is_brief=True),
+        loc.story_body(ask, body),
+        _footer(story, entries_by_id, ask, loc),
         "</article>",
     ]
     return "".join(part for part in parts if part)
 
 def _render_evening_story(story: dict[str, Any], entries_by_id: dict[int, dict[str, Any]], index: int,
-                          photo: dict[str, Any] | None = None) -> str:
+                          photo: dict[str, Any] | None, loc: Loc) -> str:
     if str(story.get("tier") or "deep") == "brief":
-        return _render_brief_evening_story(story, entries_by_id, index)
+        return _render_brief_evening_story(story, entries_by_id, index, loc)
     display, ask = _code_parts(story.get("story_code"), index, "evening")
-    blocks = _blocks(story)
+    blocks, en, bi = _blocks(story), loc.visual(ask), loc.bilingual
+
+    def prose(key: str, zh_label: str, en_label: str) -> str:
+        return loc.prose(ask, key, story.get(key),
+                         lambda text, lang: _paragraph_html(text, kicker=loc.label(lang, zh_label, en_label)))
     deck = clean_ai_opener(str(_get(blocks, "deck") or story.get("deck") or ""))
+    body = [
+        f'<h3>{loc.field(ask, "headline", story.get("headline"))}</h3>',
+        loc.deck(ask, deck),
+        _render_story_photo(photo, loc, ask),
+        _render_figures(blocks, en, bi),
+        prose("facts_text", "核实事实", "Verified Facts"),
+        _render_primary(blocks, en, bi),
+        _render_positions(_get(blocks, "positions"), en.get("positions"), bi),
+        prose("perspectives_text", "深层立场与冲突", "Perspectives & Friction"),
+        loc.prose(ask, "community_text", story.get("community_text"), lambda text, lang: _community_html(
+            text, loc.label(lang, "社区与专家声音", "Community & Experts"), translated=lang == "en")),
+    ]
     parts = [
         f'<article class="story" id="story-{ask}">',
-        _kicker(display, ask, _topic_of(story), bool(story.get("upgraded_from_morning"))),
-        f'<h3>{_esc(story.get("headline"))}</h3>',
-        f'<p class="deck">{_esc(deck)}</p>' if deck else "",
-        _render_story_photo(photo),
-        _render_figures(blocks),
-        _paragraph_html(story.get("facts_text"), kicker="核实事实"),
-        _render_primary(blocks),
-        _render_positions(_get(blocks, "positions")),
-        _paragraph_html(story.get("perspectives_text"), kicker="深层立场与冲突"),
-        _community_html(story.get("community_text")),
-        _footer(story, entries_by_id, ask),
+        _kicker(loc, display, ask, _topic_of(story), bool(story.get("upgraded_from_morning"))),
+        loc.story_body(ask, "".join(body)),
+        _footer(story, entries_by_id, ask, loc),
         "</article>",
     ]
     return "".join(part for part in parts if part)
 
 def _render_morning_story(item: dict[str, Any], topic: str,
-                          entries_by_id: dict[int, dict[str, Any]], index: int) -> str:
+                          entries_by_id: dict[int, dict[str, Any]], index: int, loc: Loc) -> str:
     display, ask = _code_parts(item.get("story_code"), index, "morning")
+    body = (f'<h3>{loc.field(ask, "headline", item.get("headline"))}</h3>'
+            + loc.prose(ask, "brief", item.get("brief"), lambda text, _: _paragraph_html(text)))
     return "".join(part for part in (
         f'<article class="story morning-story" id="story-{ask}">',
-        _kicker(display, ask, topic),
-        f'<h3>{_esc(item.get("headline"))}</h3>',
-        _paragraph_html(item.get("brief")),
-        _footer(item, entries_by_id, ask),
+        _kicker(loc, display, ask, topic),
+        loc.story_body(ask, body),
+        _footer(item, entries_by_id, ask, loc),
         "</article>") if part)
 
-def _section_block(topic: str, _overview: str, story_html: list[str], count_label: str) -> str:
+def _section_block(loc: Loc, topic: str, story_html: list[str], count_html: str) -> str:
     return (f'<section class="topic-sec" id="sec-{topic}"><div class="sec-head">'
-            f'<h2>{_esc(TOPIC_LABELS[topic])}</h2><span>{_esc(count_label)}</span></div>'
+            f'<h2>{_topic_label(loc, topic)}</h2><span>{count_html}</span></div>'
             f"{''.join(story_html)}</section>")
 
 def _group(stories: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -244,59 +260,48 @@ def _group(stories: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     return grouped
 
 def _highlights_html(stories: list[dict[str, Any]], entries_by_id: dict[int, dict[str, Any]],
-                     edition: str) -> str:
+                     edition: str, loc: Loc) -> str:
     pool = [s for s in stories if isinstance(s, dict)
             and not (edition == "evening" and str(s.get("tier") or "deep") == "brief")]
     picked = _ranked_highlights(pool, entries_by_id)
     if not picked:
         return ""
-    label = "今晚主事" if edition == "evening" else "今晨先读"
+    zh, en = ("今晚主事", "Tonight's Leads") if edition == "evening" else ("今晨先读", "Top Reads")
     rows = []
     for index, story in enumerate(picked, start=1):
         display, ask = _code_parts(story.get("story_code"), index, edition)
         rows.append(f'<li><a href="#story-{ask}"><span class="lead-no">{display}</span>'
-                    f'<span>{_esc(story.get("headline"))}</span></a></li>')
-    return (f'<section class="brief-lead" aria-label="{label}"><p class="lead-kicker">{label}</p>'
+                    f'<span>{loc.field(ask, "headline", story.get("headline"))}</span></a></li>')
+    return (f'<section class="brief-lead"{loc.attr("aria-label", zh, en)}><p class="lead-kicker">{loc.ui(zh, en)}</p>'
             f'<ol class="lead-list">{"".join(rows)}</ol></section>')
 
-def _nav_html(counts: list[tuple[str, int]]) -> str:
-    links = "".join(f'<a href="#sec-{topic}">{_esc(TOPIC_LABELS[topic])}'
+def _nav_html(counts: list[tuple[str, int]], loc: Loc) -> str:
+    links = "".join(f'<a href="#sec-{topic}">{_topic_label(loc, topic)}'
                     f'<span class="j-cnt">{count}</span></a>' for topic, count in counts)
-    return f'<nav class="jump-line" aria-label="板块跳转">{links}</nav>'
+    return f'<nav class="jump-line"{loc.attr("aria-label", "板块跳转", "Sections")}>{links}</nav>'
 
-def _rail_html(groups: list[tuple[str, list[dict[str, Any]]]], edition: str) -> str:
+def _rail_html(groups: list[tuple[str, list[dict[str, Any]]]], edition: str, loc: Loc) -> str:
     blocks = []
     for topic, rows in groups:
         links = []
         for index, story in enumerate(rows, start=1):
             display, ask = _code_parts(story.get("story_code"), index, edition)
-            headline = str(story.get("headline") or "")
-            short = headline[:18] + "…" if len(headline) > 18 else headline
             css = "rail-link is-brief" if str(story.get("tier") or "deep") == "brief" else "rail-link"
             links.append(f'<a class="{css}" href="#story-{ask}"><i>{display}</i>'
-                         f"<span>{_esc(short)}</span></a>")
-        blocks.append(f'<div class="rail-group"><div class="rail-sec">{_esc(TOPIC_LABELS[topic])}</div>'
+                         f'<span>{loc.rail(ask, str(story.get("headline") or ""))}</span></a>')
+        blocks.append(f'<div class="rail-group"><div class="rail-sec">{_topic_label(loc, topic)}</div>'
                       f'{"".join(links)}</div>')
     return "".join(blocks)
 
-def _colophon(run_key: str, funnel_stats: dict[str, Any] | None, selected: int) -> str:
-    stats = funnel_stats if isinstance(funnel_stats, dict) else {}
-    sources = _as_int(stats.get("sources") or stats.get("source_count"))
-    raw = _as_int(stats.get("raw_count") or stats.get("raw_items") or stats.get("fetched"))
-    hours = _as_int(stats.get("window_hours") or stats.get("hours"))
-    chosen = _as_int(stats.get("selected_count") or stats.get("selected")) or selected
-    if sources and raw and hours:
-        lead = f"本期自 {sources} 个信源、过去 {hours} 小时 {raw} 条抓取中精选 {chosen} 篇。"
-    elif sources and chosen:
-        lead = f"本期自 {sources} 个信源精选 {chosen} 篇。"
-    else:
-        lead = f"本期精选 {chosen} 篇。"
-    return f"<span>{lead}</span><span>Intel Hub 离线单文件版 · {_esc(run_key)}</span>"
-
-def _document(*, title: str, brand: str, date_label: str, sub_parts: str, highlights: str,
+def _document(*, loc: Loc, edition: str, target_date: str, sub_parts: str, highlights: str,
               nav: str, rail: str, main: str, colophon: str, font_css: str) -> str:
+    zh, en, en_brand = (("深度晚报", "Evening Dossier", "EVENING DOSSIER") if edition == "evening"
+                        else ("晨报速览", "Morning Brief", "MORNING BRIEF"))
+    title = f"Intel Hub {zh} · {target_date}"
+    brand = loc.ui(f"INTEL HUB · {zh}", f"INTEL HUB · {en_brand}")
+    date_label = loc.ui(format_cn_masthead_date(target_date, edition), format_en_masthead_date(target_date, edition))
     return f"""<!DOCTYPE html>
-<html lang="zh-CN" data-theme="light" data-accent="oxblood" data-font="sm">
+<html lang="zh-CN" data-theme="light" data-accent="oxblood" data-font="sm"{loc.html_attrs(title, f"Intel Hub {en} · {target_date}")}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -310,21 +315,21 @@ def _document(*, title: str, brand: str, date_label: str, sub_parts: str, highli
 <header class="mast">
   <div class="mast-bar">
     <span class="mast-brand">{brand}</span>
-    <div class="mast-tools" role="group" aria-label="阅读设置">
-      <button type="button" class="tool-btn" id="btn-accent" title="切换主强调色（朱砂 / 墨蓝）">墨蓝</button>
+    <div class="mast-tools" role="group"{loc.attr("aria-label", "阅读设置", "Reading settings")}>
+      <button type="button" class="tool-btn" id="btn-accent"{loc.attr("title", "切换主强调色（朱砂 / 墨蓝）", "Switch accent colour")}>{loc.ui("墨蓝", "Navy")}</button>
       <span class="tool-sep">/</span>
-      <button type="button" class="tool-btn" id="btn-font" title="切换字号">字·小</button>
+      <button type="button" class="tool-btn" id="btn-font"{loc.attr("title", "切换字号", "Change text size")}>{loc.ui("字·小", "A-")}</button>
       <span class="tool-sep">/</span>
-      <button type="button" class="tool-btn" id="btn-theme" title="切换暖纸白 / 夜间">夜间</button>
+      <button type="button" class="tool-btn" id="btn-theme"{loc.attr("title", "切换暖纸白 / 夜间", "Switch light / dark")}>{loc.ui("夜间", "Dark")}</button>{loc.lang_button()}
     </div>
   </div>
-  <h1 class="mast-title">{_esc(date_label)}</h1>
+  <h1 class="mast-title">{date_label}</h1>
   <div class="mast-sub">{sub_parts}</div>
 </header>
 {highlights}
 {nav}
 <div class="layout-grid">
-<aside class="rail-nav" aria-label="本期目录">{rail}</aside>
+<aside class="rail-nav"{loc.attr("aria-label", "本期目录", "In this issue")}>{rail}</aside>
 <main class="main-col">{main}</main>
 </div>
 <footer class="colophon">{colophon}</footer>
@@ -335,9 +340,10 @@ def _document(*, title: str, brand: str, date_label: str, sub_parts: str, highli
 
 def render_morning_html(*, run_key: str, target_date: str, sections: list[dict[str, Any]],
                         stories: list[dict[str, Any]], entries_by_id: dict[int, dict[str, Any]],
-                        funnel_stats: dict[str, Any] | None, font_css: str) -> str:
+                        funnel_stats: dict[str, Any] | None, font_css: str,
+                        translations_by_code: dict[str, dict[str, Any]] | None = None) -> str:
     """Render the 07:15 UK morning briefing as a self-contained HTML document."""
-    entries = entries_by_id or {}
+    entries, loc = entries_by_id or {}, Loc(translations_by_code)
     grouped: list[tuple[str, list[dict[str, Any]], str, list[str]]] = []
     index = 0
     for section in sections or []:
@@ -350,7 +356,7 @@ def render_morning_html(*, run_key: str, target_date: str, sections: list[dict[s
         rendered = []
         for item in items:
             index += 1
-            rendered.append(_render_morning_story(item, topic, entries, index))
+            rendered.append(_render_morning_story(item, topic, entries, index, loc))
         grouped.append((topic, items, str(section.get("overview") or ""), rendered))
     flat = [story for story in (stories or []) if isinstance(story, dict)]
     if not grouped and flat:
@@ -360,27 +366,28 @@ def render_morning_html(*, run_key: str, target_date: str, sections: list[dict[s
             rendered = []
             for row in rows:
                 index += 1
-                rendered.append(_render_morning_story(row, topic, entries, index))
+                rendered.append(_render_morning_story(row, topic, entries, index, loc))
             grouped.append((topic, rows, "", rendered))
     highlight_rows = flat or [dict(item, topic=topic) for topic, items, _, _ in grouped for item in items]
     counts = [(topic, len(items)) for topic, items, _, _ in grouped]
     nav_groups = [(topic, rows) for topic, rows, _, _ in grouped]
-    main = "".join(_section_block(topic, overview, rendered, f"{len(rendered)} 条")
-                   for topic, _, overview, rendered in grouped)
+    main = "".join(_section_block(loc, topic, rendered, loc.ui(f"{len(rendered)} 条", section_count_en(len(rendered))))
+                   for topic, _, _, rendered in grouped)
     total = sum(count for _, count in counts)
     sub_parts = "<span>07:15 UK</span>"
     return _document(
-        title=f"Intel Hub 晨报速览 · {target_date}", brand="INTEL HUB · 晨报速览",
-        date_label=format_cn_masthead_date(target_date, "morning"), sub_parts=sub_parts,
-        highlights=_highlights_html(highlight_rows, entries, "morning"), nav=_nav_html(counts),
-        rail=_rail_html(nav_groups, "morning"), main=main,
-        colophon=_colophon(run_key, funnel_stats, total), font_css=font_css)
+        loc=loc, edition="morning", target_date=target_date, sub_parts=sub_parts,
+        highlights=_highlights_html(highlight_rows, entries, "morning", loc), nav=_nav_html(counts, loc),
+        rail=_rail_html(nav_groups, "morning", loc), main=main,
+        colophon=loc.colophon(run_key, funnel_stats, total), font_css=font_css)
 
 def render_evening_html(*, run_key: str, target_date: str, stories: list[dict[str, Any]],
                         entries_by_id: dict[int, dict[str, Any]], funnel_stats: dict[str, Any] | None,
-                        font_css: str, photos_by_code: dict[str, dict[str, Any]] | None = None) -> str:
+                        font_css: str, photos_by_code: dict[str, dict[str, Any]] | None = None,
+                        translations_by_code: dict[str, dict[str, Any]] | None = None,
+                        photo_captions_en: dict[str, str] | None = None) -> str:
     """Render the 20:00 UK evening dossier as a self-contained HTML document."""
-    entries = entries_by_id or {}
+    entries, loc = entries_by_id or {}, Loc(translations_by_code, photo_captions_en)
     photos = photos_by_code or {}
     flat = [story for story in (stories or []) if isinstance(story, dict)]
     grouped = [(topic, rows) for topic, rows in _group(flat).items() if rows]
@@ -391,22 +398,23 @@ def render_evening_html(*, run_key: str, target_date: str, stories: list[dict[st
         for story in rows:
             ask = _code_parts(story.get("story_code"), index, "evening")[1]
             if str(story.get("tier") or "deep") == "brief" and not brief_head_inserted:
-                rendered.append('<div class="brief-group-head">本板块简讯 · 未经联网复核</div>')
+                head = loc.ui("本板块简讯 · 未经联网复核", "Section Briefs · Unverified by Web Search")
+                rendered.append(f'<div class="brief-group-head">{head}</div>')
                 brief_head_inserted = True
-            rendered.append(_render_evening_story(story, entries, index, photos.get(ask)))
+            rendered.append(_render_evening_story(story, entries, index, photos.get(ask), loc))
             index += 1
         deep_n = sum(1 for s in rows if str(s.get("tier") or "deep") != "brief")
         brief_n = len(rows) - deep_n
-        sections.append(_section_block(topic, "", rendered, f"{deep_n} 深度 · {brief_n} 简讯"))
+        count_html = loc.ui(f"{deep_n} 深度 · {brief_n} 简讯", f"{deep_n} deep · {brief_n} brief")
+        sections.append(_section_block(loc, topic, rendered, count_html))
         total += len(rows)
     counts = [(topic, len(rows)) for topic, rows in grouped]
     sub_parts = "<span>20:00 UK</span>"
     return _document(
-        title=f"Intel Hub 深度晚报 · {target_date}", brand="INTEL HUB · 深度晚报",
-        date_label=format_cn_masthead_date(target_date, "evening"), sub_parts=sub_parts,
-        highlights=_highlights_html(flat, entries, "evening"), nav=_nav_html(counts),
-        rail=_rail_html(grouped, "evening"), main="".join(sections),
-        colophon=_colophon(run_key, funnel_stats, total), font_css=font_css)
+        loc=loc, edition="evening", target_date=target_date, sub_parts=sub_parts,
+        highlights=_highlights_html(flat, entries, "evening", loc), nav=_nav_html(counts, loc),
+        rail=_rail_html(grouped, "evening", loc), main="".join(sections),
+        colophon=loc.colophon(run_key, funnel_stats, total), font_css=font_css)
 
 def _split_block(block: str, max_chars: int) -> list[str]:
     if len(block) <= max_chars:

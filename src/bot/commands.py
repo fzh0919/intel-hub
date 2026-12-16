@@ -245,7 +245,7 @@ class BotCommands:
                           markdown_archive=self._markdown_archive, story_repo=self._story_repo,
                           web_search=self._web_search, digest_min_score=self._digest_min_score, uk_date=target,
                           html_briefing_enabled=self._pipeline_config.html_briefing_enabled,
-                          html_embed_fonts=self._pipeline_config.html_embed_fonts,
+                          html_embed_fonts=self._pipeline_config.html_embed_fonts, html_bilingual_enabled=self._pipeline_config.html_bilingual_enabled,
                           fonts_dir=self._fonts_dir, raw_repo=self._raw_repo)
             if edition == "am":
                 res = await run_morning_brief(**common, window_hours=self._pipeline_config.morning_window_hours,

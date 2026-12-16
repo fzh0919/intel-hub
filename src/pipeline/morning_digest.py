@@ -252,6 +252,8 @@ async def _finalize_morning(
     story_repo: Any, digest_repo: Any, markdown_archive: Any, degraded_topics: list[str],
     window_hours: int = 16, html_briefing_enabled: bool = True, html_embed_fonts: bool = True,
     fonts_dir: Path | None = None, raw_repo: Any | None = None,
+    llm_client: LLMClient | None = None, concurrency: int = 2,
+    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None,
 ) -> dict[str, Any]:
     _assign_codes(sections)
     stories = _story_rows(sections, entries_by_id)
@@ -266,7 +268,9 @@ async def _finalize_morning(
             run_key=run_key, target_date=target_date, sections=sections, stories=stories,
             entries_by_id=entries_by_id, funnel_stats=funnel, fonts_dir=fonts_dir,
             embed_fonts=html_embed_fonts, archive=markdown_archive,
-            fallback_chunks=full_chunks, degraded_topics=degraded_topics)
+            fallback_chunks=full_chunks, degraded_topics=degraded_topics,
+            bilingual_enabled=html_bilingual_enabled, llm_client=llm_client,
+            concurrency=concurrency, phase_deadline_mono=phase_deadline_mono)
     if stories:
         await story_repo.replace_run_stories(run_key, target_date, "morning", stories)
     cited_ids = list(dict.fromkeys(int(i) for story in stories for i in story["entry_ids"]))
@@ -307,6 +311,7 @@ async def run_morning_brief(
     exclude_source_ids: tuple[str, ...] = (),
     html_briefing_enabled: bool = True, html_embed_fonts: bool = True,
     fonts_dir: Path | None = None, raw_repo: Any | None = None,
+    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None,
 ) -> dict[str, Any]:
     """Run the 07:15 UK Morning Brief without stamping intel_entries.digest_id."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
@@ -345,4 +350,6 @@ async def run_morning_brief(
         window_start_ms=window_start_ms, ref_ms=ref_ms, story_repo=story_repo,
         digest_repo=digest_repo, markdown_archive=markdown_archive, degraded_topics=degraded_topics,
         window_hours=window_hours, html_briefing_enabled=html_briefing_enabled,
-        html_embed_fonts=html_embed_fonts, fonts_dir=fonts_dir, raw_repo=raw_repo)
+        html_embed_fonts=html_embed_fonts, fonts_dir=fonts_dir, raw_repo=raw_repo,
+        llm_client=llm_client, concurrency=concurrency,
+        html_bilingual_enabled=html_bilingual_enabled, phase_deadline_mono=phase_deadline_mono)

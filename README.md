@@ -2,15 +2,17 @@
 
 A self-hosted news and discussion collector that turns hundreds of daily items into two editorial briefings, a searchable archive and an internal API, while keeping LLM spending inside a fixed daily budget.
 
-![Evening digest rendered from synthetic data, with English annotations](docs/images/evening-brief-synthetic.png)
+| Light mode (warm paper) | Dark mode |
+| :---: | :---: |
+| ![Evening digest in English, Light mode, rendered from synthetic data](docs/images/evening-brief-en-light.png) | ![Evening digest in English, Dark mode, rendered from synthetic data](docs/images/evening-brief-en-dark.png) |
 
-<sub>Evening digest rendered from **synthetic data**. Output language: Simplified Chinese; the annotations are English.</sub>
+<sub>Evening digest rendered from **synthetic data** in the English view (Light vs. Dark mode). Use the top-right toggle (`🌐 中 / EN`) to switch between Simplified Chinese and English offline.</sub>
 
 ## What it does
 
 - **Collects** RSS feeds, YouTube transcripts, Reddit and Hacker News threads, rising GitHub repositories, links you send to the bot, and text pushed over an internal API, all normalized to plain text.
 - **Distils** them with any OpenAI-compatible LLM: scores each item, extracts summaries, stances and normalized entities (tickers, companies, macro bodies), and archives everything in SQLite with full-text search.
-- **Briefs** you on Telegram: a quick morning overview at 07:15, an evening deep digest at 20:00 with web-verified context and community reaction, both as self-contained offline HTML files, plus a Sunday weekly review.
+- **Briefs** you on Telegram: a quick morning overview at 07:15, an evening deep digest at 20:00 with web-verified context and community reaction, both as self-contained offline HTML files with a Chinese/English toggle, plus a Sunday weekly review.
 - **Answers** questions about the archive (`/ask`) with titles, dates and links, and serves the same archive to other services over an authenticated internal API.
 
 ## How it works
@@ -93,6 +95,7 @@ Everything below can be left empty; Intel Hub degrades instead of failing.
 | `TAVILY_API_KEYS` (web search) | `/ask` answers from the local archive only; evening stories use extracted content without web verification. |
 | `OPS_NOTIFY_URL` (alert webhook) | No alerts are sent; failures are only logged. |
 | `html_evening_images_enabled: false`, or a text-only `LLM_SYNTHESIS_MODEL` | Evening briefings have no photos. |
+| `html_bilingual_enabled: false` | HTML briefings are Chinese only, with no language toggle and no translation calls. |
 | `REDDIT_CLIENT_*`, `GITHUB_TOKEN` | Reddit and GitHub are read anonymously with lower rate limits. |
 
 ## Example output
@@ -131,7 +134,7 @@ The code was written by AI coding agents under my direction; I did not write it 
 
 **Limitations**
 
-- Output is Simplified Chinese only.
+- Core synthesis, Telegram messages, Markdown archives and `/ask` are in Simplified Chinese; offline HTML briefings include an optional Chinese/English toggle.
 - Schedules use UK time (`Europe/London`).
 - Four fixed topics: `headlines`, `politics`, `finance`, `tech_ai`.
 - Telegram is the only delivery channel.

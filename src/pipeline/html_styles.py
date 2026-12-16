@@ -376,12 +376,26 @@ body {
 .kicker-brief{font-size:.68rem;color:var(--ink-3);border:1px solid var(--rule-strong);padding:0 5px}
 .rail-link.is-brief{opacity:.75;font-size:.7rem}
 @media (min-width: 768px) { .brief-story h3 { font-size: 1.08rem; } }
+:root[data-lang="zh"] .lang-en,
+:root[data-lang="en"] .lang-zh { display: none !important; }
+:root[data-lang="en"] {
+  --font-display: "Iowan Old Style", Georgia, "Palatino Linotype", "Times New Roman", serif;
+  --font-body: "Iowan Old Style", Georgia, "Palatino Linotype", "Times New Roman", serif;
+}
+:root[data-lang="en"] body { line-height: 1.62; }
+:root[data-lang="en"] .deck { line-height: 1.58; }
+:root[data-lang="en"] .pos-list li { grid-template-columns: 6.5rem minmax(0, 1fr); }
+@media (min-width: 768px) {
+  :root[data-lang="en"] .pos-list li { grid-template-columns: 8.5rem minmax(0, 1fr); }
+}
+.tool-btn svg { width: 13px; height: 13px; margin-right: 4px; flex-shrink: 0; stroke: currentColor; fill: none; stroke-width: 1.6; }
+.lang-fallback-note { margin: 0 0 10px; font-family: var(--font-ui); font-size: 0.74rem; font-style: italic; color: var(--ink-3); }
 """
 
 EDITORIAL_JS = """
 (function(){
   var root = document.documentElement;
-  var LS_THEME = 'ih_theme_v3', LS_ACCENT = 'ih_accent_v3', LS_FONT = 'ih_font_v3';
+  var LS_THEME = 'ih_theme_v3', LS_ACCENT = 'ih_accent_v3', LS_FONT = 'ih_font_v3', LS_LANG = 'ih_lang_v1';
   function safeGet(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }
   function safeSet(k,v){ try { localStorage.setItem(k,v); } catch(e){ return; } }
 
@@ -395,14 +409,36 @@ EDITORIAL_JS = """
   var btnTheme = document.getElementById('btn-theme');
   var btnAccent = document.getElementById('btn-accent');
   var btnFont = document.getElementById('btn-font');
+  var btnLang = document.getElementById('btn-lang');
+  // A pure-Chinese issue has no toggle and must never hide its text.
+  root.setAttribute('data-lang', btnLang && safeGet(LS_LANG) === 'en' ? 'en' : 'zh');
 
+  function isEn(){ return root.getAttribute('data-lang') === 'en'; }
   function syncLabels(){
-    if (btnTheme) btnTheme.textContent = root.getAttribute('data-theme') === 'dark' ? '纸白' : '夜间';
-    if (btnAccent) btnAccent.textContent = root.getAttribute('data-accent') === 'navy' ? '朱砂' : '墨蓝';
+    var en = isEn();
+    function t(zh, enText){ return en ? enText : zh; }
+    if (btnTheme) btnTheme.textContent = root.getAttribute('data-theme') === 'dark' ? t('纸白', 'Light') : t('夜间', 'Dark');
+    if (btnAccent) btnAccent.textContent = root.getAttribute('data-accent') === 'navy' ? t('朱砂', 'Oxblood') : t('墨蓝', 'Navy');
     var f = root.getAttribute('data-font');
-    if (btnFont) btnFont.textContent = f === 'lg' ? '字·大' : (f === 'md' ? '字·中' : '字·小');
+    if (btnFont) btnFont.textContent = f === 'lg' ? t('字·大', 'A+') : (f === 'md' ? t('字·中', 'A') : t('字·小', 'A-'));
+    if (!btnLang) return;
+    var lang = en ? 'en' : 'zh';
+    btnLang.querySelector('.lang-label').textContent = t('EN', '中');
+    btnLang.setAttribute('title', t('Switch to English', '切换为中文'));
+    root.setAttribute('lang', en ? 'en' : 'zh-CN');
+    document.title = root.getAttribute('data-title-' + lang) || document.title;
+    ['title', 'aria-label', 'alt'].forEach(function(name){
+      document.querySelectorAll('[data-i18n-' + name + '-en]').forEach(function(el){
+        el.setAttribute(name, el.getAttribute('data-i18n-' + name + '-' + lang));
+      });
+    });
   }
   syncLabels();
+
+  if (btnLang) btnLang.addEventListener('click', function(){
+    var next = isEn() ? 'zh' : 'en';
+    root.setAttribute('data-lang', next); safeSet(LS_LANG, next); syncLabels();
+  });
 
   if (btnTheme) btnTheme.addEventListener('click', function(){
     var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
@@ -424,7 +460,7 @@ EDITORIAL_JS = """
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(cmd).then(function(){
           var old = el.textContent;
-          el.textContent = '已复制';
+          el.textContent = isEn() ? 'Copied' : '已复制';
           el.classList.add('copied');
           setTimeout(function(){ el.textContent = old; el.classList.remove('copied'); }, 1300);
         });

@@ -2,7 +2,7 @@
 
 Intel Hub runs unattended. You interact with it through a private Telegram chat with your bot; other services can read from it over the [internal API](./INTERNAL_API_CONTRACT.md).
 
-**Output language:** briefings, answers and bot messages are in Simplified Chinese.
+**Output language:** core synthesis, Telegram messages, Markdown archives and `/ask` are in Simplified Chinese; offline morning and evening HTML briefings include a built-in Chinese/English toggle in the top-right masthead (`pipeline.html_bilingual_enabled`, default `true`).
 
 ## Schedule
 

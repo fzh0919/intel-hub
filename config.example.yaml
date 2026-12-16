@@ -49,6 +49,9 @@ pipeline:
   # Self-contained offline .html briefings; false = full-text Telegram messages.
   html_briefing_enabled: true
   html_embed_fonts: true
+  # ZH/EN toggle in the HTML briefings. Adds one LLM_MODEL call per evening deep story
+  # and one per topic batch; false = Chinese only, no extra calls.
+  html_bilingual_enabled: true
   # Evening photos need a synthesis model that accepts image input.
   html_evening_images_enabled: true
   html_evening_max_photos: 6

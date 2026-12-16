@@ -2,6 +2,14 @@
 
 All notable changes to Intel Hub are documented here, newest first. From `0.4.0` on, every release has a full entry; earlier versions are summarized in the [timeline](#before-040) below.
 
+## [Unreleased]
+
+### Added
+
+- Morning and evening HTML briefings have a Chinese/English toggle in the masthead. Story text, visual blocks, photo captions and page labels switch offline; the choice is remembered in the browser. Telegram messages, Markdown archives and the database stay Chinese.
+- New setting `pipeline.html_bilingual_enabled` (default `true`). Translation is a separate `html_translate` stage on `LLM_MODEL`, drawing on the reserved budget: roughly one extra call per evening deep story plus one per topic for morning items and evening briefs. Set it to `false` for no extra calls.
+- Translation fails open and never mixes Chinese into the English view: an untranslated story shows its code, topic, source links and a notice in English; a visual block or caption that fails the number, ordering or language checks is hidden in English; and if nothing is translated the file is rendered without the toggle. The Chinese view is unaffected. The translation stage is capped at 240 seconds, and failed translation calls never start the shared LLM cooldown.
+
 ## [0.4.1] - 2026-12-13
 
 ### Security

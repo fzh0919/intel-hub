@@ -164,6 +164,7 @@ class PipelineConfig(BaseModel):
     morning_brief_enabled: bool = True
     html_briefing_enabled: bool = True
     html_embed_fonts: bool = True
+    html_bilingual_enabled: bool = True
     html_evening_images_enabled: bool = True
     html_evening_max_photos: int = Field(default=6, ge=0, le=8)
     morning_brief_hour_uk: int = Field(default=7, ge=0, le=23)

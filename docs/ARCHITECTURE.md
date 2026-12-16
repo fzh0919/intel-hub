@@ -46,7 +46,7 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 [`src/engine/rate_limiter.py`](../src/engine/rate_limiter.py) puts every LLM call through two gates ([ADR 0001](./adr/0001-zero-token-collection-and-budgeted-llm.md)):
 
 - **Rate:** a token bucket at `LLM_MAX_RPM`. When both kinds of call are waiting, reserved stages go first.
-- **Daily budget:** request and token budgets reset at UTC midnight. General stages (`triage`, `extract*`) may use only `1 − LLM_RESERVED_BUDGET_RATIO` of the day. Reserved stages (`morning_brief`, `digest_*`, `weekly_meta`, `qa`, `photo_curate`) may use the whole budget, and `/ask` stops short of a floor kept for the scheduled digest.
+- **Daily budget:** request and token budgets reset at UTC midnight. General stages (`triage`, `extract*`) may use only `1 − LLM_RESERVED_BUDGET_RATIO` of the day. Reserved stages (`morning_brief`, `digest_*`, `weekly_meta`, `qa`, `photo_curate`, `html_translate`) may use the whole budget, and `/ask` stops short of a floor kept for the scheduled digest.
 
 Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An upstream `429` with a long `Retry-After` puts the whole limiter into a cooldown (capped at one hour).
 
@@ -62,6 +62,7 @@ Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An 
 | Reddit or GitHub credentials empty | Anonymous access with lower rate limits. |
 | A source keeps failing | Its circuit breaker puts it in cooldown; other sources continue; an alert is sent past the threshold. |
 | LLM story selection fails in the evening | Rule-based fallback: a guaranteed minimum of deep stories plus rule-only short items, with an alert. |
+| HTML translation fails or times out (240 s cap, less if the synthesis phase is nearly spent) | The Chinese briefing ships as usual. The affected story or visual block is hidden in the English view, which shows a notice and the source links; no Chinese text is mixed into it. No cooldown is started. |
 | Daily budget exhausted | Background work stops until UTC midnight; reserved stages keep their share. |
 
 ## Security model

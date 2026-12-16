@@ -199,6 +199,7 @@ class Scheduler:
     async def run_daily_digest_job(self, now_ms: int | None = None, uk_date: str | None = None) -> dict[str, Any]:
         """Synthesize the 20:00 UK Evening Deep Digest and deliver it idempotently."""
         ts_ms = now_ms if now_ms is not None else self._now_ms_fn()
+        deadline = self._mono_fn() + _SYNTHESIS_PHASE_TIMEOUT_SEC  # before the lock: waiting spends phase budget
         async with self._digest_lock:
             res = await run_daily_digest(
                 llm_client=self._llm_client,
@@ -225,6 +226,7 @@ class Scheduler:
                 html_embed_fonts=self._cfg.html_embed_fonts,
                 html_evening_images_enabled=self._cfg.html_evening_images_enabled,
                 html_evening_max_photos=self._cfg.html_evening_max_photos,
+                html_bilingual_enabled=self._cfg.html_bilingual_enabled, phase_deadline_mono=deadline,
                 fonts_dir=self._settings.INTEL_FONTS_DIR,
                 raw_repo=self._raw_repo,
             )
@@ -234,6 +236,7 @@ class Scheduler:
     async def run_morning_brief_job(self, now_ms: int | None = None, uk_date: str | None = None) -> dict[str, Any]:
         """Synthesize the 07:15 UK Morning Brief and deliver it idempotently."""
         ts_ms = now_ms if now_ms is not None else self._now_ms_fn()
+        deadline = self._mono_fn() + _SYNTHESIS_PHASE_TIMEOUT_SEC  # before the lock: waiting spends phase budget
         async with self._digest_lock:
             res = await run_morning_brief(
                 llm_client=self._llm_client,
@@ -251,6 +254,7 @@ class Scheduler:
                 on_progress=lambda: self._write_heartbeat(self._settings.INTEL_HEARTBEAT_PATH),
                 html_briefing_enabled=self._cfg.html_briefing_enabled,
                 html_embed_fonts=self._cfg.html_embed_fonts,
+                html_bilingual_enabled=self._cfg.html_bilingual_enabled, phase_deadline_mono=deadline,
                 fonts_dir=self._settings.INTEL_FONTS_DIR,
                 raw_repo=self._raw_repo,
             )

@@ -29,7 +29,7 @@ _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)
 _BACKOFF_SCHEDULE = (2.0, 8.0, 30.0, 120.0)
 _LENGTH_RETRY_CAP = 32768
 _MAX_TOKENS_FALLBACK_STEPS = (16384, 8192, 4096, 2048)
-_WORKER_STAGES = frozenset({"triage", "extract", "extract_map", "extract_reduce", "digest_brief"})
+_WORKER_STAGES = frozenset({"triage", "extract", "extract_map", "extract_reduce", "digest_brief", "html_translate"})
 _SYNTHESIS_STAGES = frozenset(
     {"morning_brief", "digest_select", "digest_dossier", "digest", "weekly_meta", "qa", "photo_curate"}
 )
@@ -155,10 +155,10 @@ class LLMClient:
         return f"intel-hub-{stage}-{uuid.uuid4().hex[:12]}" if self._session_header else None
 
     def _timeout_for(self, stage: str) -> httpx.Timeout:
-        """Return a stage-aware read timeout: synthesis calls get the longer budget."""
+        """Return a stage-aware read timeout: synthesis and translation calls get the longer budget."""
         read_sec = (
             max(self._timeout_sec, self._synthesis_timeout_sec)
-            if stage in _SYNTHESIS_STAGES
+            if stage in _SYNTHESIS_STAGES or stage == "html_translate"
             else self._timeout_sec
         )
         return httpx.Timeout(connect=15.0, read=read_sec, write=30.0, pool=15.0)
@@ -199,7 +199,7 @@ class LLMClient:
         retry_after = _parse_retry_after(resp.headers)
         if resp.status_code == 429 and retry_after and retry_after > 300.0:
             capped = min(retry_after, 3600.0)
-            self._rate_limiter.set_cooldown(capped)
+            if stage != "html_translate": self._rate_limiter.set_cooldown(capped)
             raise UpstreamThrottleError(f"HTTP 429 Retry-After={capped:.0f}s")
         err = TransientLLMError(f"HTTP {resp.status_code}")
         setattr(err, "retry_after", retry_after)
@@ -344,7 +344,7 @@ class LLMClient:
                 latency_ms=latency_ms, success=False, error_code=f"HTTP_{status_code}" if status_code else type(exc).__name__,
             )
             if status_code in {400, 401, 403}:
-                if not (status_code == 400 and stage == "photo_curate"):
+                if stage != "html_translate" and (status_code, stage) != (400, "photo_curate"):
                     self._rate_limiter.set_cooldown(300.0)
                 raise UpstreamThrottleError(f"LLM client error ({status_code}): {safe_err}") from exc
             raise TransientLLMError(f"LLM transport error: {safe_err}") from exc
@@ -376,7 +376,7 @@ class LLMClient:
                 logger.warning("LLM transient error (%s), backing off %.2fs", exc, delay)
                 await self._sleep_fn(delay)
         assert last_exc is not None
-        self._rate_limiter.set_cooldown(30.0)
+        if stage != "html_translate": self._rate_limiter.set_cooldown(30.0)  # translation never cools down other stages
         raise last_exc
 
     def _validate_schema(self, raw_content: str, schema_cls: type[TModel]) -> TModel:

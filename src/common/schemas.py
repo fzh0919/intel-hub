@@ -32,6 +32,7 @@ SourceType = Literal[
     "url",
 ]
 StageName = Literal[
+    "html_translate",
     "triage",
     "extract_map",
     "extract_reduce",

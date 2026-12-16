@@ -22,6 +22,7 @@ _RESERVED_STAGES = frozenset(
         "weekly_meta",
         "qa",
         "photo_curate",
+        "html_translate",
     }
 )
 
