@@ -12,8 +12,8 @@ All times are UK local time (`Europe/London`). Each time can be changed in [`con
 | :--- | :--- | :--- | :--- |
 | Collection | Every sweep (default hourly per source) | None | Fetches due sources, normalizes to plain text, deduplicates, stores in `raw_items`. |
 | Background worker | Continuously | General pool | Triage scoring, then structured extraction of items above `triage_min_score`. Slows down inside configured peak windows. |
-| Morning brief | Daily 07:15 | Reserved pool | Quick overview of the last 16 hours across the four topics (stories `M1…Mn`). Does not claim entries, so the evening digest can still cover them. |
-| Evening digest | Daily 20:00 | Reserved pool | Picks the day's stories per topic. Deep stories (`E1…En`) get facts, perspectives and community reaction, backed by up to three web searches each and Hacker News comments where relevant. Remaining stories go into a short "briefs" column. |
+| Morning brief | Daily 07:15 | Reserved pool | Reports only new overnight developments across the four topics: one `morning_plan` call plans all topics against the previous day's issues, then each topic with stories is written as `M1…Mn`. Follow-ups are one line; a `major_turn` is written in full. Quiet topics show `暂无隔夜新增`, and quiet days may be short. Does not claim entries. |
+| Evening digest | Daily 20:00 | Reserved pool | Picks the day's stories per topic without padding quiet topics. Deep stories (`E1…En`) get facts, perspectives and community reaction, backed by up to three web searches each; remaining stories go into a short "briefs" column. Repeats of yesterday evening with no newer facts are dropped, ordinary follow-ups stay one-line briefs, and same-event stories within the issue are merged. |
 | Weekly review | Sunday 21:30 | Reserved pool | Connects the week's deep stories into storylines and reviews source quality. |
 | Maintenance | Daily 02:15 | None | Clears raw text older than `RAW_TEXT_RETENTION_DAYS` (metadata and dedup hashes are kept). |
 
@@ -50,3 +50,11 @@ docker compose exec intel-hub python -m src.healthcheck
 The healthcheck passes when the scheduler heartbeat file is fresh and `GET /api/v1/health` answers. The same command is the container's Docker `HEALTHCHECK`.
 
 If `OPS_NOTIFY_URL` is set, source failures past their threshold, repeated worker failures and briefing fallbacks are posted to that webhook (see [payload](./CONFIGURATION.md#alert-webhook)).
+
+Repetition control keeps each event to at most one story per issue. A continuing story with new facts appears as a one-line follow-up (`↻ 跟进 [M7] … · 前情 12-18 晚 E6`), and a major turning point is marked `跟进 · 重大进展` with the earlier story reference. Each briefing run logs one structured `repetition run_key=… planned=… skipped=… follow_up=… major_turn=… stale_dropped=… in_run_merged=… planner_fallback=…` line plus one line per dropped or merged headline. After a week, inspect the trend with the read-only statistics script:
+
+```bash
+docker compose exec intel-hub python scripts/repeat_stats.py --days 7
+```
+
+Add `--explain` for the signals behind each repeat pair or `--json` for machine-readable output.

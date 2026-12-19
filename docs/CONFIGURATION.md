@@ -130,6 +130,7 @@ All keys are optional; defaults are shown. Times are UK local time (`Europe/Lond
 | `morning_brief_enabled` | `true` | |
 | `morning_brief_hour_uk` / `_minute_uk` | `7` / `15` | Morning brief. |
 | `morning_window_hours` | `16` | How far back the morning brief looks (4–48). |
+| `morning_max_total_stories` | `16` | Upper limit on stories in one morning brief (4–20). There is no lower limit; quiet days may be short. |
 | `daily_digest_hour_uk` / `_minute_uk` | `20` / `0` | Evening digest. |
 | `weekly_review_weekday_uk` | `6` | `0` = Monday … `6` = Sunday. |
 | `weekly_review_hour_uk` / `_minute_uk` | `21` / `30` | |
@@ -158,10 +159,11 @@ All keys are optional; defaults are shown. Times are UK local time (`Europe/Lond
 | `qa_web_mode` | `always` | `/ask` web search: `always`; `auto` (only when the archive returns fewer than 3 candidates, or the question asks for recent news and the newest candidate is over 12 hours old); `off`. Needs `TAVILY_API_KEYS`. |
 | `morning_tavily_budget` | `6` | Max web searches per morning brief. |
 | `evening_tavily_budget` | `44` | Max web searches per evening digest. |
-| `evening_stories_per_topic_min` / `_max` | `1` / `3` | Deep stories per topic. `min × 4` must not exceed `evening_deep_max_total`. |
+| `evening_stories_per_topic_min` / `_max` | `0` / `3` | Deep stories per topic. `0` disables per-topic padding; quiet topics show the empty-topic state. `min × 4` must not exceed `evening_deep_max_total`. |
 | `evening_deep_max_total` | `10` | Deep stories across all topics. |
 | `evening_brief_per_topic_max` | `3` | Short items per topic in the evening "briefs" column. |
 | `evening_max_total_stories` | `20` | Deep plus short items. |
+| `evening_candidate_max_age_hours` | `72` | Evening candidate pool age limit in hours (12–168); older unassigned entries are skipped. |
 | `evening_source_soft_cap` | `4` | Soft cap on candidates from one source per topic. |
 | `evening_candidate_pool_per_topic` | `40` | Candidate pool size per topic. |
 | `evening_concurrency` | `3` | Parallel story writers. |

@@ -34,19 +34,19 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 | `intel_fts` | FTS5 full-text index over entries. |
 | `item_entities` | Normalized entities (`TICKER`, `COMPANY`, `MACRO`, `TECH`, `TOPIC`) per entry, with sentiment. |
 | `digest_runs` | One row per briefing run key (`YYYY-MM-DD-am` / `-pm`), for idempotency and resend. |
-| `digest_stories` | Stories (`M1…`, `E1…`) with facts, perspectives, community text, web sources and tier (`deep` / `brief`). |
+| `digest_stories` | Stories (`M1…`, `E1…`) with facts, perspectives, community text, web sources, tier (`deep` / `brief`), and follow-up metadata (`follow_up_of`, `major_turn`). |
 | `weekly_reviews` | Weekly storyline reviews. |
 | `source_health` | Per-source last success, consecutive failures and cooldown (circuit breaker). |
 | `llm_usage_logs` | Per-call requests and tokens by stage, used for the daily budget and `/quota`. |
 
-**Cursor briefings.** The evening digest picks from entries whose `digest_id` is still unassigned and claims the ones it uses, so a late or re-run digest neither skips nor repeats items. The morning brief reads without claiming. A run key that already exists in `digest_runs` is not synthesized again. See [ADR 0003](./adr/0003-raw-vs-extracted-and-bitemporal.md).
+**Cursor briefings and repetition control.** The evening digest picks from entries whose `digest_id` is still unassigned (bounded by `evening_candidate_max_age_hours`) and claims the ones it uses, so a late or re-run digest neither skips nor repeats items. The morning brief reads only unclaimed entries without claiming them, plans across all topics with memory of the previous day's issues, and reports only new overnight developments; same-event stories within an issue are deduplicated by a strict matcher in `common/story_match.py` ([ADR 0006](./adr/0006-story-identity-and-repetition.md)). A run key that already exists in `digest_runs` is not synthesized again. See [ADR 0003](./adr/0003-raw-vs-extracted-and-bitemporal.md).
 
 ## LLM budget
 
 [`src/engine/rate_limiter.py`](../src/engine/rate_limiter.py) puts every LLM call through two gates ([ADR 0001](./adr/0001-zero-token-collection-and-budgeted-llm.md)):
 
 - **Rate:** a token bucket at `LLM_MAX_RPM`. When both kinds of call are waiting, reserved stages go first.
-- **Daily budget:** request and token budgets reset at UTC midnight. General stages (`triage`, `extract*`) may use only `1 − LLM_RESERVED_BUDGET_RATIO` of the day. Reserved stages (`morning_brief`, `digest_*`, `weekly_meta`, `qa`, `photo_curate`, `html_translate`) may use the whole budget, and `/ask` stops short of a floor kept for the scheduled digest.
+- **Daily budget:** request and token budgets reset at UTC midnight. General stages (`triage`, `extract*`) may use only `1 − LLM_RESERVED_BUDGET_RATIO` of the day. Reserved stages (`morning_brief`, `morning_plan`, `digest_*`, `weekly_meta`, `qa`, `photo_curate`, `html_translate`) may use the whole budget, and `/ask` stops short of a floor kept for the scheduled digest.
 
 Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An upstream `429` with a long `Retry-After` puts the whole limiter into a cooldown (capped at one hour).
 
@@ -61,7 +61,9 @@ Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An 
 | `html_briefing_enabled: false` | Briefings are sent as Telegram text messages. |
 | Reddit or GitHub credentials empty | Anonymous access with lower rate limits. |
 | A source keeps failing | Its circuit breaker puts it in cooldown; other sources continue; an alert is sent past the threshold. |
-| LLM story selection fails in the evening | Rule-based fallback: a guaranteed minimum of deep stories plus rule-only short items, with an alert. |
+| LLM story selection fails in the evening | Rule-based fallback: deterministic deep stories plus rule-only short items, with an alert. |
+| Morning cross-topic planner fails | Deterministic fallback drops stale repeats against yesterday's evening issue, merges cross-topic matches by topic priority, and uses the per-topic writer where an empty story list is allowed; the run is flagged `planner_fallback` and alerts through the operations webhook. |
+| Morning topic writer fails | Only that topic degrades to a deterministic rendering from the plan (headline hint plus entry summaries) and is reported as degraded; old candidates are never re-inserted. |
 | HTML translation fails or times out (240 s cap, less if the synthesis phase is nearly spent) | The Chinese briefing ships as usual. The affected story or visual block is hidden in the English view, which shows a notice and the source links; no Chinese text is mixed into it. No cooldown is started. |
 | Daily budget exhausted | Background work stops until UTC midnight; reserved stages keep their share. |
 

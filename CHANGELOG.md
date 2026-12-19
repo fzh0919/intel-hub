@@ -2,6 +2,28 @@
 
 All notable changes to Intel Hub are documented here, newest first. From `0.4.0` on, every release has a full entry; earlier versions are summarized in the [timeline](#before-040) below.
 
+## [Unreleased]
+
+### Added
+
+- Story repetition control for morning and evening briefings (see [ADR 0006](./docs/adr/0006-story-identity-and-repetition.md)): each event appears at most once per issue across topics, the morning brief plans across all topics with memory of the previous day's issues and reports only new overnight developments, and continuing stories can be marked as one-line follow-ups or `major_turn` updates.
+- Morning brief story planning stage `morning_plan` on the synthesis model and reserved budget, plus a deterministic fallback (flagged `planner_fallback`) with operations alerting when planning fails.
+- New `digest_stories` columns `follow_up_of` and `major_turn` (additive idempotent migration).
+- New settings: `pipeline.morning_max_total_stories` (default `16`), `pipeline.evening_candidate_max_age_hours` (default `72`).
+- Read-only observation script `scripts/repeat_stats.py` for in-issue repeats, cross-issue repeat classification, trends (`--days`), `--explain` signals and `--json` output. Each briefing run also logs one structured `repetition` line and one line per dropped or merged headline.
+- HTML briefings show one-line follow-ups, a major-turn tag with the prior story reference, and `暂无隔夜新增` for empty morning topics; new UI strings are included in the embedded font subset.
+
+### Changed
+
+- `pipeline.evening_stories_per_topic_min` default is now `0`: evening briefings no longer pad quiet topics to a per-topic minimum (upper limits are unchanged).
+- Morning brief candidates exclude entries already claimed by an evening digest; the evening candidate pool drops entries older than `evening_candidate_max_age_hours`.
+- Evening selection prompt now receives yesterday evening's stories (200-character facts plus entities), can mark `follow_up_of` and `major_turn`, and stale repeats are dropped deterministically before top-up. Ordinary follow-ups stay in the brief tier and are never upgraded.
+- In-issue deduplication merges stories that describe the same event within one issue.
+
+### Fixed
+
+- The evening selection prompt and dossier morning context now read the morning story body from `facts_text` (falling back to `brief`/`overview`), so the evening digest can see morning stories.
+
 ## [0.4.2] - 2026-12-16
 
 ### Added
