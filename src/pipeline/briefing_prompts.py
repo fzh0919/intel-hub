@@ -76,21 +76,99 @@ def _pack_web(
     ]
 
 
+def build_morning_plan_prompts(
+    *,
+    uk_date: str,
+    by_topic: dict[str, list[dict[str, Any]]],
+    reported_memory: list[dict[str, Any]] | None = None,
+    max_total_stories: int = 16,
+    now_ms: int | None = None,
+) -> tuple[str, str]:
+    """Build the 07:15 UK cross-topic morning planning prompt (one synthesis call)."""
+    nonce = secrets.token_hex(6)
+    candidates = [
+        {
+            "topic": topic,
+            "entries": _pack_entries(
+                by_topic.get(topic) or [], limit=12, summary_chars=450,
+                key_claims_limit=3, claim_chars=160, budget=24_000),
+        }
+        for topic in ACTIVE_TOPICS if by_topic.get(topic)
+    ]
+    memory = [
+        {
+            "ref": _safe(row.get("ref"), 60),
+            "run_key": _safe(row.get("run_key"), 40),
+            "story_code": _safe(row.get("story_code"), 12),
+            "topic": row.get("topic") or TOPIC_FALLBACK,
+            "headline": _safe(row.get("headline"), 160),
+            "facts": _safe(row.get("facts_text"), 200),
+            "storyline_key": _safe(row.get("storyline_key"), 80),
+            "entities": [_safe(name, 80) for name in (row.get("entities") or [])[:6]],
+        }
+        for row in (reported_memory or [])[:30]
+    ]
+    payload = {
+        "uk_date": uk_date, "max_total_stories": int(max_total_stories),
+        "candidates_by_topic": candidates, "reported_memory": memory,
+    }
+    wrapped, _ = wrap_untrusted(json.dumps(payload, ensure_ascii=False), nonce=nonce)
+    schema = (
+        '{"stories": [{"topic": "%s", "entry_ids": [int](<=10), '
+        '"headline_hint": str(<=160), "storyline_key": str(<=80), '
+        '"follow_up_of": str(<=60), "major_turn": bool}](<=%d)}'
+    ) % (_TOPICS_ENUM, max(1, int(max_total_stories)))
+    system = _system_guard(nonce, schema, now_ms=now_ms)
+    user = (
+        f"Plan the {uk_date} 07:15 UK Morning Brief from the overnight candidates and the "
+        "reported_memory list (stories already reported in yesterday's evening and morning briefs). "
+        "Report ONLY what is new overnight: existing events in reported_memory with no new facts are "
+        "NOT shown. Each event appears AT MOST ONCE in the whole issue (across topics and within one "
+        "topic); place it in its most fitting topic, fallback priority politics > finance > tech_ai > "
+        "headlines. A continuing event with new facts is a follow-up: set follow_up_of to the exact "
+        "reported_memory ref (one-line increment only). A major turning point may set major_turn=true "
+        "(full story, increment first, with the prior ref). No minimum and no padding: a quiet day may "
+        "be short; at most 5 stories per topic and at most "
+        f"{int(max_total_stories)} stories total. entry_ids must come from candidate intel ids only "
+        "(never invent ids), <=10 per story. headline_hint <= 60 Chinese chars; reuse storyline_key "
+        "when continuing. Output JSON only.\n\n"
+        f"{wrapped}"
+    )
+    return system, user
+
+
+def _pack_morning_assigned(stories: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "story_code": _safe(story.get("story_code"), 12),
+            "entry_ids": [int(i) for i in (story.get("entry_ids") or [])[:10]
+                          if isinstance(i, int) and not isinstance(i, bool)],
+            "headline_hint": _safe(story.get("headline_hint"), 160),
+            "storyline_key": _safe(story.get("storyline_key"), 80),
+            "follow_up_of": _safe(story.get("follow_up_of"), 60),
+            "major_turn": bool(story.get("major_turn")),
+        }
+        for story in stories
+    ]
+
+
 def build_morning_topic_prompts(
     *,
     uk_date: str,
     topic: str,
+    stories: list[dict[str, Any]],
     entries: list[dict[str, Any]],
     web_context: list[dict[str, Any]] | None = None,
     now_ms: int | None = None,
 ) -> tuple[str, str]:
-    """Build one full-text Morning Brief topic prompt with cross-source clustering."""
+    """Build one full-text Morning Brief topic writer prompt for its assigned plan stories."""
     nonce = secrets.token_hex(6)
     payload: dict[str, Any] = {
         "uk_date": uk_date,
         "topic": topic,
+        "assigned_stories": _pack_morning_assigned(stories),
         "entries": _pack_entries(
-            entries, limit=12, summary_chars=1200, body_chars=4000, budget=80_000),
+            entries, limit=36, summary_chars=1200, body_chars=4000, budget=80_000),
     }
     web = _pack_web(web_context, limit=8, content_chars=800)
     if web:
@@ -98,76 +176,31 @@ def build_morning_topic_prompts(
     wrapped, _ = wrap_untrusted(json.dumps(payload, ensure_ascii=False), nonce=nonce)
     schema = (
         '{"topic": "%s", "overview": str(<=1200), "items": '
-        '[{"story_code": "M1..Mn", "topic": "%s", "headline": str(<=120), '
+        '[{"story_code": "assigned code", "topic": "%s", "headline": str(<=120), '
         '"brief": str(<=1200), "entry_ids": [int](<=10), "storyline_key": str(<=60)}](<=5)}'
     ) % (topic, topic)
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
         f"Write the {uk_date} 07:15 UK Morning Brief topic '{topic}' for a personal headlines / "
-        "US-UK-EU-China politics / finance / AI-internet intelligence hub, explaining clearly what "
-        "happened overnight. "
+        "US-UK-EU-China politics / finance / AI-internet intelligence hub, covering only the "
+        "assigned plan stories. "
         f"{PLAIN_READABLE_ZH_STYLE} "
         f"{_FILLER_BAN}"
-        "Cluster duplicate or related coverage of the SAME event/topic across all sources "
-        "(news articles, blogs, HN/Reddit discussions) into ONE unified item; NEVER split the same "
-        "event into two separate items. Copy every merged intel_id into entry_ids (never invent ids). "
-        "Read the full raw_text, summary_zh, key_claims, and quotes of all entries in each cluster. "
-        "Write a thorough, self-contained 1-2 short-paragraph brief (~180-450 Chinese chars; up to "
-        "1200 chars for major multi-source stories) covering: (1) concrete facts, numbers, dates, and "
-        "what changed; (2) distinct angles, official vs. critical views, or Reddit/HN community "
-        "pushback when multiple sources/comments exist. "
-        "Give the topic a 2-4 sentence plain overview, then scannable items numbered M1, M2, ... in "
-        "reading order. Per item: headline <= 60 Chinese chars; entry_ids must come from the provided "
-        "intel ids only. NO prescriptive advice or action guides (不写操作指引或建议): no buy/sell "
-        "calls, no 'should do X', no prediction dressed up as fact. Attribute one-sided claims as "
-        "据 X 称 / 官方表示. Output JSON only.\n\n"
-        f"{wrapped}"
-    )
-    return system, user
-
-
-def build_morning_brief_prompts(
-    *,
-    uk_date: str,
-    by_topic: dict[str, list[dict[str, Any]]],
-    web_context: list[dict[str, Any]] | None = None,
-    now_ms: int | None = None,
-) -> tuple[str, str]:
-    """Build the 07:15 UK Morning Brief prompts across the four active topics."""
-    nonce = secrets.token_hex(6)
-    blocks = [
-        {"topic": topic, "entries": _pack_entries(by_topic.get(topic) or [], limit=12)}
-        for topic in ACTIVE_TOPICS
-        if by_topic.get(topic)
-    ]
-    payload: dict[str, Any] = {"uk_date": uk_date, "by_topic": blocks}
-    web = _pack_web(web_context, limit=8, content_chars=600)
-    if web:
-        payload["web_context"] = web
-    wrapped, _ = wrap_untrusted(json.dumps(payload, ensure_ascii=False), nonce=nonce)
-    schema = (
-        '{"sections": [{"topic": "%s", "overview": str(<=1200), '
-        '"items": [{"story_code": "M1..Mn", "topic": "%s", "headline": str(<=120), '
-        '"brief": str(<=1200), "entry_ids": [int](<=10), "storyline_key": str(<=60)}](<=5)}](<=4)}'
-    ) % (_TOPICS_ENUM, _TOPICS_ENUM)
-    system = _system_guard(nonce, schema, now_ms=now_ms)
-    user = (
-        f"Write the {uk_date} 07:15 UK Morning Brief for a personal headlines / US-UK-EU-China politics / "
-        "finance / AI-internet intelligence hub, explaining clearly what happened overnight. "
-        f"{PLAIN_READABLE_ZH_STYLE} "
-        f"{_FILLER_BAN}"
-        "Cluster duplicate or related coverage of the SAME event across sources (news articles, blogs, "
-        "HN/Reddit discussions) into ONE item; never split the same event into two separate items, and "
-        "copy every merged intel id into entry_ids. "
-        "Use the four active topics in order: headlines, politics, finance, tech_ai; skip a topic only when "
-        "there is no real news. Each section gets a 2-4 sentence plain overview, then scannable items. "
-        "Number items globally M1, M2, ... in reading order and copy matching intel ids into entry_ids "
-        "(never invent ids). Per item: headline <= 60 Chinese chars; brief = a thorough 1-2 short-paragraph "
-        "summary (~180-450 Chinese chars; up to 1200 chars for major multi-source stories) on what happened, "
-        "the concrete numbers/dates, and distinct angles when sources disagree. "
-        "NO prescriptive advice or action guides (不写操作指引或建议): no buy/sell calls, no 'should do X', "
-        "no prediction dressed up as fact. Attribute one-sided claims as 据 X 称 / 官方表示. "
-        "Output JSON only.\n\n"
+        "Write ONE item per assigned story and output EXACTLY the same set of story_code values "
+        "(never add, drop, merge, duplicate or renumber a code). Use only the entries assigned to "
+        "each story; never split the SAME event into two separate items; entry_ids must come from "
+        "the provided intel ids (never invent ids). Read the full raw_text, summary_zh, key_claims, "
+        "and quotes of those entries. Normal story: write a thorough, self-contained 1-2 "
+        "short-paragraph brief (~180-450 Chinese chars; up to 1200 chars for major multi-source "
+        "stories) covering concrete facts, numbers, dates, and what changed, plus distinct angles "
+        "when sources disagree. Ordinary follow-up (follow_up_of set and major_turn false): brief "
+        "must be ONE sentence (<=120 Chinese chars) stating ONLY the new increment overnight; do "
+        "not restate background. Major turn (major_turn true): write a full brief, but put the new "
+        "increment first and refer to the prior report naturally without repeating old background. "
+        "Give the topic a 2-4 sentence plain overview, then items in assigned story_code order. "
+        "Per item: headline <= 60 Chinese chars. NO prescriptive advice or action guides "
+        "(不写操作指引或建议): no buy/sell calls, no 'should do X', no prediction dressed up as "
+        "fact. Attribute one-sided claims as 据 X 称 / 官方表示. Output JSON only.\n\n"
         f"{wrapped}"
     )
     return system, user
