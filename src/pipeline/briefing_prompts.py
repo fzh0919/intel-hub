@@ -55,6 +55,21 @@ _BRIEF_ASK_NO_WEB_HINT = (
     "This story is tier=brief: unverified_brief is unconfirmed, not verified fact. "
     "Treat it as unconfirmed local summaries only, attribute claims (据 X 称), and say what remains unverified. "
 )
+_DOSSIER_USER_RULES = (
+    "Write one Evening Deep Digest story dossier with exactly three strict layers. "
+    f"{PLAIN_READABLE_ZH_STYLE} "
+    "1) verified_facts: cold, multi-source facts, concrete numbers, dates, and what actually changed; "
+    "strip loaded adjectives; any single-source or official claim must be attributed explicitly "
+    "(据 X 称 / 官方表示). "
+    "2) perspectives: how different sides and regions frame it (US vs UK vs EU vs China; regulators vs "
+    "market; bulls vs bears) and where the real conflict of interest sits; do not wash differences into "
+    "bland platitudes. "
+    f"{_VISUAL_BLOCKS_RULES}{_FILLER_BAN}{_DOSSIER_LAYER_RULES}"
+)
+_MAJOR_TURN_NOTE = (
+    "This dossier is a major-turn follow-up of an earlier story (see prior_story): put the increment "
+    "first, not repeat the background; focus on what changed and reference the prior story only as needed. "
+)
 
 
 def _pack_web(
@@ -193,21 +208,23 @@ def build_evening_selection_prompts(
             "story_code": _safe(row.get("story_code"), 12),
             "topic": row.get("topic") or TOPIC_FALLBACK,
             "headline": _safe(row.get("headline"), 160),
-            "brief": _safe(row.get("brief") or row.get("overview"), 400),
+            "brief": _safe(row.get("facts_text") or row.get("brief") or row.get("overview"), 400),
             "storyline_key": _safe(row.get("storyline_key"), 80),
             "entry_ids": row.get("entry_ids") or [],
         }
         for row in morning_stories[:20]
     ]
-    # Yesterday stories hydrate to facts_text (never a `brief` field); compress from facts_text only.
+    # Yesterday's -pm reported memory: <=30 rows, facts capped at 200 chars, plus entities.
     yesterday = [
         {
-            "storyline_key": _safe(row.get("storyline_key"), 80),
+            "ref": _safe(row.get("ref"), 60),
             "topic": row.get("topic") or TOPIC_FALLBACK,
             "headline": _safe(row.get("headline"), 160),
-            "facts_head": _safe(row.get("facts_text"), 120),
+            "facts_text": _safe(row.get("facts_text"), 200),
+            "storyline_key": _safe(row.get("storyline_key"), 80),
+            "entities": [_safe(entity, 80) for entity in (row.get("entities") or [])[:6]],
         }
-        for row in (yesterday_stories or [])[:25]
+        for row in (yesterday_stories or [])[:30]
     ]
     payload = {
         "uk_date": uk_date, "unassigned_by_topic": blocks,
@@ -219,6 +236,7 @@ def build_evening_selection_prompts(
         '{"stories": [{"topic": "%s", "tier": "deep|brief", "headline_hint": str(<=120), '
         '"entry_ids": [int](<=8), '
         '"storyline_key": str(<=60), "upgraded_from_morning": bool, "is_github_spotlight": bool, '
+        '"follow_up_of": str(<=60), "major_turn": bool, '
         '"fact_query": str(<=200), "community_query": str(<=200), "expert_query": str(<=200)}](<=%d)}'
     ) % (_TOPICS_ENUM, per_topic_total)
     system = _system_guard(nonce, schema, now_ms=now_ms)
@@ -236,6 +254,12 @@ def build_evening_selection_prompts(
         "upgraded_from_morning=true and reuse the storyline_key. Skip morning stories that are stagnant "
         "with zero new information. If a selected story is the same event as a yesterday story, 原样复用 "
         "storyline_key: copy that storyline_key verbatim, do not paraphrase it or invent a new key. "
+        "A continuing story with genuinely new facts since yesterday must set follow_up_of to the exact "
+        "memory ref from yesterday_stories (a ref string like YYYY-MM-DD-pm:E6; never invent a ref that is "
+        "not listed) and write only what is new. Ordinary follow-ups (follow_up_of set and major_turn=false) "
+        "are tier=\"brief\" with no web search; their brief is the increment only, <=120 characters. "
+        "A major turning point may set major_turn=true (with follow_up_of set) and be tier=\"deep\", "
+        "putting the increment first and carrying the prior story ref into the dossier. "
         "Mark each story tier=\"deep\" or tier=\"brief\": deep stories get full web verification and a "
         "dossier; brief stories are compact briefs. For tier=\"brief\", leave fact_query, community_query "
         "and expert_query as empty strings (\"\") — briefs run no web search; its headline_hint must "
@@ -259,6 +283,7 @@ def build_story_dossier_prompts(
     local_entries: list[dict[str, Any]],
     enriched: dict[str, list[dict[str, Any]]],
     morning_context: dict[str, Any] | None = None,
+    prior_story: dict[str, Any] | None = None,
     now_ms: int | None = None,
 ) -> tuple[str, str]:
     """Build one Evening Deep Digest story dossier prompt with strict 3-layer analysis."""
@@ -268,8 +293,8 @@ def build_story_dossier_prompts(
         "headline_hint": _safe(plan_item.headline_hint, 160),
         "entry_ids": plan_item.entry_ids,
         "storyline_key": _safe(plan_item.storyline_key, 80),
-        "upgraded_from_morning": plan_item.upgraded_from_morning,
-        "is_github_spotlight": plan_item.is_github_spotlight,
+        "upgraded_from_morning": plan_item.upgraded_from_morning, "is_github_spotlight": plan_item.is_github_spotlight,
+        "follow_up_of": _safe(plan_item.follow_up_of, 60), "major_turn": bool(plan_item.major_turn),
     }
     payload: dict[str, Any] = {
         "uk_date": uk_date,
@@ -287,7 +312,15 @@ def build_story_dossier_prompts(
         payload["morning_context"] = {
             "story_code": _safe(morning_context.get("story_code"), 12),
             "headline": _safe(morning_context.get("headline"), 160),
-            "brief": _safe(morning_context.get("brief") or morning_context.get("overview"), 600),
+            "brief": _safe(
+                morning_context.get("facts_text") or morning_context.get("brief")
+                or morning_context.get("overview"), 600),
+        }
+    if prior_story:
+        payload["prior_story"] = {
+            "ref": _safe(prior_story.get("ref"), 60),
+            "headline": _safe(prior_story.get("headline"), 160),
+            "facts_text": _safe(prior_story.get("facts_text"), 600),
         }
     wrapped, _ = wrap_untrusted(json.dumps(payload, ensure_ascii=False), nonce=nonce)
     schema = (
@@ -297,18 +330,9 @@ def build_story_dossier_prompts(
     )
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
-        "Write one Evening Deep Digest story dossier with exactly three strict layers. "
-        f"{PLAIN_READABLE_ZH_STYLE} "
-        "1) verified_facts: cold, multi-source facts, concrete numbers, dates, and what actually changed; "
-        "strip loaded adjectives; any single-source or official claim must be attributed explicitly "
-        "(据 X 称 / 官方表示). "
-        "2) perspectives: how different sides and regions frame it (US vs UK vs EU vs China; regulators vs "
-        "market; bulls vs bears) and where the real conflict of interest sits; do not wash differences into "
-        "bland platitudes. "
-        f"{_VISUAL_BLOCKS_RULES}"
-        f"{_FILLER_BAN}"
-        f"{_DOSSIER_LAYER_RULES}"
-        f"{wrapped}"
+        _DOSSIER_USER_RULES
+        + (_MAJOR_TURN_NOTE if prior_story or plan_item.major_turn else "")
+        + f"{wrapped}"
     )
     return system, user
 

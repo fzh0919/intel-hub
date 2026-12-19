@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import html
-import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -18,17 +16,21 @@ from src.pipeline.briefing_html import (
 )
 from src.pipeline.briefing_prompts import build_evening_selection_prompts, build_story_dossier_prompts
 from src.pipeline.evening_briefs import (
-    _LLM_FAILURES, _deterministic_item, _safe_progress, _story_links, demote_stale,
+    _LLM_FAILURES, _deterministic_item, _safe_progress, _story_links,
     normalize_plan, run_briefs,
+)
+from src.pipeline.evening_render import (
+    _esc, _legacy_pm_resume, _render_markdown, _resume_existing_digest, _topic_chunks,
+    is_ordinary_follow_up,
 )
 from src.pipeline.llm_client import LLMClient
 from src.pipeline.photo_curator import curate_evening_photos
 from src.pipeline.story_enricher import enrich_evening_stories
+from src.pipeline.story_repetition import (
+    dedupe_in_run, filter_repeats, load_previous_pm_memory, previous_pm_cutoff_ms, validate_follow_ups,
+)
 
 logger = logging.getLogger(__name__)
-
-def _esc(value: Any) -> str:
-    return html.escape(str(value or "").strip(), quote=True)
 
 def _by_active_topic(by_topic: dict[str, list[dict[str, Any]]] | None) -> dict[str, list[dict[str, Any]]]:
     data = by_topic or {}
@@ -54,12 +56,14 @@ def _cap_per_source(rows: list[dict[str, Any]], cap: int | None, limit: int) -> 
 async def _load_candidate_pool(
     intel_repo: Any, *, digest_min_score: int, pool_per_topic: int,
     exclude_source_ids: tuple[str, ...], source_soft_cap: int | None,
+    candidate_max_age_hours: int = 72,
 ) -> dict[str, list[dict[str, Any]]]:
     """Fetch the per-topic candidate pool, optionally soft-capping rows per source."""
     fetch_limit = pool_per_topic * 2 if source_soft_cap is not None else pool_per_topic
     by_topic = _by_active_topic(await intel_repo.fetch_unassigned_for_digest(
         min_score=digest_min_score, limit_per_topic=fetch_limit,
-        exclude_source_ids=exclude_source_ids))
+        exclude_source_ids=exclude_source_ids,
+        max_age_ms=int(candidate_max_age_hours) * 3_600_000))
     if source_soft_cap is None:
         return by_topic
     return {t: _cap_per_source(rows, source_soft_cap, pool_per_topic) for t, rows in by_topic.items()}
@@ -90,15 +94,39 @@ def _degraded_fields(item: EveningStoryPlanItem, local_entries: list[dict[str, A
     return {"headline": item.headline_hint, "verified_facts": facts or "暂无足够可核实的细节，详见原文链接。",
             "perspectives": "", "community_and_experts": "", "storyline_key": item.storyline_key}
 
+async def _prior_story_context(
+    item: EveningStoryPlanItem, *, story_repo: Any | None, memory: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Prior story facts (<=600 chars) for a major_turn follow-up, via story_repo or memory."""
+    ref = str(item.follow_up_of or "").strip()
+    if not ref or not item.major_turn:
+        return None
+    found = next((row for row in memory if str(row.get("ref") or "") == ref), None)
+    prior = dict(found) if found else {"ref": ref}
+    getter = getattr(story_repo, "get_story_by_ref", None) if story_repo is not None else None
+    if callable(getter):
+        try:
+            story = await getter(ref)
+        except Exception as exc:  # read fallback to memory keeps the dossier alive
+            logger.warning("get_story_by_ref failed for %s: %s", ref, type(exc).__name__)
+            story = None
+        if isinstance(story, dict):
+            prior["headline"] = story.get("headline") or prior.get("headline") or ""
+            if str(story.get("facts_text") or "").strip():
+                prior["facts_text"] = story.get("facts_text")
+    prior["facts_text"] = str(prior.get("facts_text") or "")[:600]
+    return prior
+
 async def _story_dossier(
     *, llm_client: LLMClient, target_date: str, item: EveningStoryPlanItem, local_entries: list[dict[str, Any]],
     enriched: dict[str, list[dict[str, Any]]], morning_context: dict[str, Any] | None, ref_ms: int,
+    prior_story: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build one dossier, degrading only this story on any LLM failure."""
     try:
         sys_p, usr_p = build_story_dossier_prompts(
             uk_date=target_date, plan_item=item, local_entries=local_entries,
-            enriched=enriched, morning_context=morning_context, now_ms=ref_ms,
+            enriched=enriched, morning_context=morning_context, prior_story=prior_story, now_ms=ref_ms,
         )
         dossier = await llm_client.complete_json(
             stage="digest_dossier", system_prompt=sys_p, user_prompt=usr_p,
@@ -125,17 +153,21 @@ async def _run_dossiers(
     entries_by_id: dict[int, dict[str, Any]], enriched_by_index: dict[int, dict[str, list[dict[str, Any]]]],
     morning_stories: list[dict[str, Any]], concurrency: int,
     on_progress: Callable[[], None] | None, ref_ms: int,
+    story_repo: Any | None = None, yesterday_memory: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     semaphore = asyncio.Semaphore(max(1, int(concurrency)))
     results: list[dict[str, Any] | None] = [None] * len(items)
 
     async def run_one(index: int, item: EveningStoryPlanItem) -> None:
         async with semaphore:
+            prior = await _prior_story_context(
+                item, story_repo=story_repo, memory=yesterday_memory or [])
             results[index] = await _story_dossier(
                 llm_client=llm_client, target_date=target_date, item=item,
                 local_entries=[entries_by_id[i] for i in item.entry_ids if i in entries_by_id],
                 enriched=enriched_by_index.get(index) or {},
                 morning_context=_morning_context(item, morning_stories), ref_ms=ref_ms,
+                prior_story=prior,
             )
             _safe_progress(on_progress)
 
@@ -143,101 +175,6 @@ async def _run_dossiers(
         for idx, plan_item in enumerate(items):
             group.create_task(run_one(idx, plan_item))
     return [fields for fields in results if fields is not None]
-
-def _render_story_block(story: dict[str, Any]) -> list[str]:
-    if str(story.get("tier") or "deep") == "brief":
-        return [f"<b>[{story['story_code']}] {_esc(story['headline'])}</b> <i>(简讯)</i>",
-                f"<b>简讯：</b>{_esc(story['facts_text'])}"]
-    tags = (" <i>(早报追踪升级)</i>" if story.get("upgraded_from_morning") else "") + (" <i>(GitHub 前沿项目)</i>" if story.get("is_github_spotlight") else "")
-    blocks = [f"<b>[{story['story_code']}] {_esc(story['headline'])}</b>{tags}",
-              f"<b>事实：</b>{_esc(story['facts_text'])}"]
-    if str(story.get("perspectives_text") or "").strip():
-        blocks.append(f"<b>立场：</b>{_esc(story['perspectives_text'])}")
-    if str(story.get("community_text") or "").strip():
-        blocks.append(f"<b>社区与大佬：</b>{_esc(story['community_text'])}")
-    return blocks
-
-def _topic_chunks(topic: str, position: int, target_date: str, rows: list[dict[str, Any]]) -> list[str]:
-    label = _esc(TOPIC_LABELS.get(topic, topic))
-    if not rows:
-        return [f"<b>【{label}】晚报 · {_esc(target_date)}</b>\n今日暂无高信号更新。"]
-    header = f"<b>【{label}】晚报 · {_esc(target_date)}</b> ({position}/4)"
-    blocks = [block for story in rows for block in _render_story_block(story)]
-    refs = [
-        f"• <code>[{story['story_code']}]</code> "
-        + " · ".join(format_html_link(label, url) for label, url in story["links"])
-        for story in rows if story.get("links")
-    ]
-    if refs:
-        blocks.append("<b>参考链接：</b>\n" + "\n".join(refs))
-    blocks.append("<i>💬 回复 /ask E1 可针对任意条目深入追问</i>")
-    if len(header) + sum(len(block) + 2 for block in blocks) <= 3800:
-        return ["\n\n".join([header, *blocks])]
-    return split_telegram_html(blocks, header=header, max_chars=3800)
-
-def _render_markdown(run_key: str, stories: list[dict[str, Any]]) -> str:
-    lines = [f"# Intel Hub Evening Deep Digest — {run_key} (20:00 UK)", ""]
-    for topic in ACTIVE_TOPICS:
-        rows = [story for story in stories if story["topic"] == topic]
-        if not rows:
-            continue
-        lines.extend([f"## {TOPIC_LABELS.get(topic, topic)} (`{topic}`)", ""])
-        for story in rows:
-            if str(story.get("tier") or "deep") == "brief":
-                lines.extend([f"### [{story['story_code']}] {story['headline']} (简讯)",
-                              f"- **简讯**: {story['facts_text']}"])
-                first_link = (story.get("links") or [None])[0]
-                url = first_link[1] if isinstance(first_link, (list, tuple)) and len(first_link) == 2 else None
-                if not url and story.get("web_sources"):
-                    url = (story["web_sources"][0] or {}).get("url")
-                valid = safe_http_url(str(url or ""))
-                if valid:
-                    lines.append(f"- **原文**: [原文链接]({valid})")
-                lines.append("")
-                continue
-            lines.extend([f"### [{story['story_code']}] {story['headline']}", f"- **事实**: {story['facts_text']}"]
-                         + ([f"- **立场**: {story['perspectives_text']}"] if story.get("perspectives_text") else [])
-                         + ([f"- **社区与大佬**: {story['community_text']}"] if story.get("community_text") else []))
-            lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
-
-def _render_existing_pending(target_date: str, existing: dict[str, Any]) -> dict[str, Any]:
-    md_body, raw_chunks = str(existing.get("digest_markdown") or ""), existing.get("telegram_chunks_json")
-    chunks: list[str] = []
-    if raw_chunks:
-        try:
-            parsed = json.loads(str(raw_chunks))
-            chunks = [str(item) for item in parsed if str(item).strip()] if isinstance(parsed, list) else []
-        except (TypeError, ValueError):
-            logger.warning("Digest %s has invalid telegram_chunks_json; falling back to markdown", target_date)
-    if not chunks:
-        chunks = split_telegram_html([html.escape(line, quote=True) for line in md_body.splitlines() if line.strip()])
-    return {"status": "synthesized_pending_send", "uk_date": target_date,
-            "entry_count": int(existing.get("item_count") or 0), "digest_markdown": md_body,
-            "archive_path": str(existing.get("archive_path") or ""), "telegram_chunks": chunks,
-            "sent_chunks": int(existing.get("sent_chunks") or 0),
-            "html_archive_path": str(existing.get("html_archive_path") or "") or None,
-            "telegram_doc_sent": int(existing.get("telegram_doc_sent") or 0)}
-
-def _resume_existing_digest(existing: dict[str, Any] | None, run_key: str) -> dict[str, Any] | None:
-    """Return a resumable/already-sent result for rows that must not be overwritten."""
-    if not existing:
-        return None
-    if existing.get("status") == "SENT":
-        return {"status": "already_sent", "uk_date": run_key, "entry_count": existing.get("item_count", 0),
-                "telegram_chunks": [], "sent_chunks": int(existing.get("sent_chunks") or 0)}
-    if existing.get("status") == "SYNTHESIZED" or int(existing.get("sent_chunks") or 0) > 0:
-        return _render_existing_pending(run_key, existing)
-    return None
-
-async def _legacy_pm_resume(digest_repo: Any, plain_date: str) -> dict[str, Any] | None:
-    """Resume a pre-v0.2.0 YYYY-MM-DD SYNTHESIZED row so schedulers can drain it."""
-    legacy = await digest_repo.get_digest(plain_date)
-    if not legacy or legacy.get("status") == "SENT":
-        return None
-    if legacy.get("status") == "SYNTHESIZED" or int(legacy.get("sent_chunks") or 0) > 0:
-        return _render_existing_pending(plain_date, legacy)
-    return None
 
 async def _finalize_evening(
     *, run_key: str, target_date: str, ref_ms: int, stories: list[dict[str, Any]],
@@ -318,41 +255,36 @@ async def _load_local_entries(
         logger.warning("get_entries_with_raw failed; using hydrated summaries: %s", type(exc).__name__)
     return hydrated
 
-async def _yesterday_evening_context(
-    *, story_repo: Any | None, digest_repo: Any, ref_ms: int, run_key: str, target_date: str,
-) -> tuple[list[dict[str, Any]], int | None]:
-    """Load yesterday evening stories (excluding today's run/date) and yesterday's digest cutoff."""
-    fetch = getattr(story_repo, "list_recent_stories", None) if story_repo is not None else None
-    if not callable(fetch):
-        return [], None
-    rows = await fetch(since_ms=ref_ms - 36 * 3_600_000, edition="evening", limit=30)
-    filtered = [r for r in (rows or []) if isinstance(r, dict) and r.get("run_key") != run_key
-                and str(r.get("uk_date") or "") < target_date]
-    ykey = f"{ms_to_uk_date(ref_ms - 24 * 3_600_000)}-pm"
-    yrow = await digest_repo.get_digest(ykey)
-    cutoff = int(yrow["created_at_ms"]) if yrow and yrow.get("created_at_ms") is not None else None
-    return filtered, cutoff
-
+def _repetition_stats(
+    run_key: str, items: list[EveningStoryPlanItem], stale_dropped: int, in_run_merged: int,
+) -> dict[str, Any]:
+    return {
+        "run_key": run_key,
+        "planned": len(items),
+        "follow_up": sum(1 for item in items if str(item.follow_up_of or "").strip()),
+        "major_turn": sum(1 for item in items if bool(item.major_turn)),
+        "stale_dropped": stale_dropped,
+        "in_run_merged": in_run_merged,
+    }
 
 async def _select_plan(
     llm_client: LLMClient, target_date: str, by_topic: dict[str, list[dict[str, Any]]],
     morning_stories: list[dict[str, Any]], *, min_per_topic: int, max_per_topic: int, max_total: int, ref_ms: int,
     deep_max_per_topic: int | None = None, brief_max_per_topic: int | None = None,
     deep_max_total: int | None = None, exclude_ids: Any = (),
-    yesterday_stories: list[dict[str, Any]] | None = None, yesterday_cutoff_ms: int | None = None,
-) -> list[EveningStoryPlanItem]:
+    yesterday_memory: list[dict[str, Any]] | None = None, yesterday_cutoff_ms: int | None = None,
+    run_key: str = "",
+) -> tuple[list[EveningStoryPlanItem], dict[str, Any]]:
     brief_max = brief_max_per_topic if brief_max_per_topic is not None else max_per_topic
+    memory = list(yesterday_memory or [])
     sys_p, usr_p = build_evening_selection_prompts(
         uk_date=target_date, by_topic=by_topic, morning_stories=morning_stories,
         min_per_topic=min_per_topic, max_per_topic=max_per_topic, max_total=max_total, now_ms=ref_ms,
-        yesterday_stories=yesterday_stories or [],
-        brief_max_per_topic=brief_max,
-    )
+        yesterday_stories=memory, brief_max_per_topic=brief_max)
     try:
         plan = await llm_client.complete_json(
             stage="digest_select", system_prompt=sys_p, user_prompt=usr_p,
-            schema_cls=EveningSelectionPlan, max_tokens=20480,
-        )
+            schema_cls=EveningSelectionPlan, max_tokens=20480)
         # rule_only is code-only (selection fallback); never trust it from LLM JSON.
         raw_items = [item.model_copy(update={"rule_only": False}) for item in plan.stories]
         if not raw_items:
@@ -362,17 +294,18 @@ async def _select_plan(
         logger.warning("Evening selection fallback (%s): %s", type(exc).__name__, exc)
         raw_items = _fallback_plan(by_topic, min_per_topic)
     entries_by_id = {int(row["id"]): row for rows in by_topic.values() for row in rows}
-    demoted_ids: set[int] = set()
-    if yesterday_cutoff_ms is not None:  # no yesterday digest cutoff -> skip deterministic demotion
-        raw_items, demoted_ids = demote_stale(
-            raw_items, yesterday_stories or [], entries_by_id, cutoff_ms=yesterday_cutoff_ms)
-    merged_exclude = {int(i) for i in (exclude_ids or ())} | set(demoted_ids)
-    return normalize_plan(
+    raw_items, merged_exclude, stale_dropped = filter_repeats(
+        raw_items, memory, entries_by_id, cutoff_ms=yesterday_cutoff_ms,
+        exclude_ids=exclude_ids, run_key=run_key)
+    raw_items = validate_follow_ups(raw_items, memory, run_key=run_key)
+    normalized = normalize_plan(
         raw_items, by_topic, entries_by_id=entries_by_id, min_per_topic=min_per_topic,
         deep_max_per_topic=deep_max_per_topic if deep_max_per_topic is not None else max_per_topic,
         brief_max_per_topic=brief_max,
         deep_max_total=deep_max_total if deep_max_total is not None else max_total,
         max_total=max_total, exclude_ids=merged_exclude)
+    selected, merged_headlines = dedupe_in_run(normalized, entries_by_id, run_key=run_key)
+    return selected, _repetition_stats(run_key, selected, len(stale_dropped), len(merged_headlines))
 
 def _build_stories(
     selected: list[EveningStoryPlanItem], dossiers: list[dict[str, Any]],
@@ -392,6 +325,8 @@ def _build_stories(
             "storyline_key": str(fields.get("storyline_key") or item.storyline_key)[:80],
             "upgraded_from_morning": bool(item.upgraded_from_morning),
             "is_github_spotlight": bool(item.is_github_spotlight),
+            "follow_up_of": str(item.follow_up_of or ""),
+            "major_turn": bool(item.major_turn),
             "visual_blocks": fields.get("visual_blocks") or {},
             "web_sources": [{"label": label, "url": url} for label, url in links], "links": links,
             "fact_query": item.fact_query, "community_query": item.community_query,
@@ -407,7 +342,8 @@ def _split_and_code(
     bucket_by_id = {id(s): enriched_pre[s["story_code"]] for s in deep_stories}
     merged = sorted(
         deep_stories + brief_stories,
-        key=lambda s: (ACTIVE_TOPICS.index(s["topic"]), s.get("tier") == "brief"))
+        key=lambda s: (ACTIVE_TOPICS.index(s["topic"]), s.get("tier") == "brief",
+                       is_ordinary_follow_up(s)))
     for idx, story in enumerate(merged, start=1):
         story["story_code"] = f"E{idx}"
     enriched_by_code = {s["story_code"]: bucket_by_id[id(s)] for s in deep_stories}
@@ -419,6 +355,7 @@ async def _produce_evening_stories(
     resolved_entries: dict[int, dict[str, Any]], web_search: Any | None, tavily_budget: int,
     concurrency: int, on_progress: Callable[[], None] | None,
     morning_stories: list[dict[str, Any]], ref_ms: int,
+    story_repo: Any | None = None, yesterday_memory: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, list[dict[str, Any]]]], dict[str, Any]]:
     """Deep path (enrich + dossiers) first, then briefs serially; only deep carries enrichment."""
     deep_items = [i for i in selected if str(getattr(i, "tier", "deep") or "deep") != "brief"]
@@ -429,7 +366,7 @@ async def _produce_evening_stories(
     dossiers = await _run_dossiers(
         llm_client=llm_client, target_date=target_date, items=deep_items, entries_by_id=resolved_entries,
         enriched_by_index=enriched, morning_stories=morning_stories, concurrency=concurrency,
-        on_progress=on_progress, ref_ms=ref_ms)
+        on_progress=on_progress, ref_ms=ref_ms, story_repo=story_repo, yesterday_memory=yesterday_memory)
     if len(dossiers) != len(deep_items):
         raise RuntimeError(f"Evening dossier count mismatch: {len(dossiers)}/{len(deep_items)}")
     deep_stories = _build_stories(deep_items, dossiers, resolved_entries, enriched, enrichment_stats)
@@ -448,14 +385,14 @@ async def run_daily_digest(
     *, llm_client: LLMClient, intel_repo: Any, digest_repo: Any, markdown_archive: Any,
     story_repo: Any | None = None, web_search: Any | None = None, digest_min_score: int = 6,
     uk_date: str | None = None, now_ms: int | None = None, tavily_budget: int = 44,
-    min_per_topic: int = 2, max_per_topic: int = 3, max_total_stories: int = 12,
+    min_per_topic: int = 0, max_per_topic: int = 3, max_total_stories: int = 12,
     concurrency: int = 3, on_progress: Callable[[], None] | None = None,
     candidate_pool_per_topic: int = 40, exclude_source_ids: tuple[str, ...] = (),
     html_briefing_enabled: bool = True, html_embed_fonts: bool = True,
     html_evening_images_enabled: bool = False, html_evening_max_photos: int = 6,
     fonts_dir: Path | None = None, raw_repo: Any | None = None, deep_max_per_topic: int | None = None,
     brief_max_per_topic: int | None = None, deep_max_total: int | None = None, exclude_entry_ids: Any = (),
-    source_soft_cap: int | None = None,
+    source_soft_cap: int | None = None, candidate_max_age_hours: int = 72,
     html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None,
 ) -> dict[str, Any]:
     """Run the 20:00 UK Evening Deep Digest with crash-safe 2-phase commit."""
@@ -466,40 +403,42 @@ async def run_daily_digest(
     if resumed is None and existing is None:
         resumed = await _legacy_pm_resume(digest_repo, target_date)
     if resumed is not None:
+        resumed["repetition_stats"] = _repetition_stats(run_key, [], 0, 0)
         return resumed
 
     by_topic = await _load_candidate_pool(
         intel_repo, digest_min_score=digest_min_score, pool_per_topic=candidate_pool_per_topic,
-        exclude_source_ids=exclude_source_ids, source_soft_cap=source_soft_cap)
+        exclude_source_ids=exclude_source_ids, source_soft_cap=source_soft_cap,
+        candidate_max_age_hours=candidate_max_age_hours)
     entries_by_id = {int(row["id"]): row for rows in by_topic.values() for row in rows}
     if not entries_by_id:
-        return await _empty_digest_result(
+        empty = await _empty_digest_result(
             run_key=run_key, target_date=target_date, window_start_ms=ref_ms - 24 * 3_600_000,
             ref_ms=ref_ms, digest_min_score=digest_min_score,
             digest_repo=digest_repo, markdown_archive=markdown_archive)
+        empty["repetition_stats"] = _repetition_stats(run_key, [], 0, 0)
+        return empty
     morning_stories = await story_repo.list_stories_for_run(f"{target_date}-am") if story_repo is not None else []
-    yesterday_rows, yesterday_cutoff_ms = await _yesterday_evening_context(
-        story_repo=story_repo, digest_repo=digest_repo, ref_ms=ref_ms,
-        run_key=run_key, target_date=target_date)
-    selected = await _select_plan(llm_client, target_date, by_topic, morning_stories,
-        min_per_topic=min_per_topic, max_per_topic=max_per_topic, max_total=max_total_stories, ref_ms=ref_ms,
+    yesterday_memory = await load_previous_pm_memory(story_repo, target_date)
+    yesterday_cutoff_ms = await previous_pm_cutoff_ms(yesterday_memory, digest_repo, target_date)
+    selected, repetition_stats = await _select_plan(
+        llm_client, target_date, by_topic, morning_stories, min_per_topic=min_per_topic,
+        max_per_topic=max_per_topic, max_total=max_total_stories, ref_ms=ref_ms,
         deep_max_per_topic=deep_max_per_topic, brief_max_per_topic=brief_max_per_topic,
         deep_max_total=deep_max_total, exclude_ids=exclude_entry_ids,
-        yesterday_stories=yesterday_rows, yesterday_cutoff_ms=yesterday_cutoff_ms)
+        yesterday_memory=yesterday_memory, yesterday_cutoff_ms=yesterday_cutoff_ms, run_key=run_key)
     _safe_progress(on_progress)
     resolved_entries = await _load_local_entries(intel_repo, selected, entries_by_id)
     stories, enriched_by_code, enrichment_stats = await _produce_evening_stories(
-        llm_client=llm_client, target_date=target_date, selected=selected,
-        resolved_entries=resolved_entries, web_search=web_search, tavily_budget=tavily_budget,
-        concurrency=concurrency, on_progress=on_progress,
-        morning_stories=morning_stories, ref_ms=ref_ms)
-    return await _finalize_evening(
-        run_key=run_key, target_date=target_date, ref_ms=ref_ms, stories=stories,
-        resolved_entries=resolved_entries, story_repo=story_repo, digest_repo=digest_repo,
-        markdown_archive=markdown_archive, enrichment_stats=enrichment_stats,
+        llm_client=llm_client, target_date=target_date, selected=selected, resolved_entries=resolved_entries,
+        web_search=web_search, tavily_budget=tavily_budget, concurrency=concurrency, on_progress=on_progress,
+        morning_stories=morning_stories, ref_ms=ref_ms, story_repo=story_repo, yesterday_memory=yesterday_memory)
+    result = await _finalize_evening(
+        run_key=run_key, target_date=target_date, ref_ms=ref_ms, stories=stories, resolved_entries=resolved_entries,
+        story_repo=story_repo, digest_repo=digest_repo, markdown_archive=markdown_archive, enrichment_stats=enrichment_stats,
         html_briefing_enabled=html_briefing_enabled, html_embed_fonts=html_embed_fonts,
-        html_evening_images_enabled=html_evening_images_enabled,
-        html_evening_max_photos=html_evening_max_photos,
-        llm_client=llm_client, concurrency=concurrency, enriched_by_code=enriched_by_code,
-        fonts_dir=fonts_dir, raw_repo=raw_repo,
-        html_bilingual_enabled=html_bilingual_enabled, phase_deadline_mono=phase_deadline_mono)
+        html_evening_images_enabled=html_evening_images_enabled, html_evening_max_photos=html_evening_max_photos,
+        llm_client=llm_client, concurrency=concurrency, enriched_by_code=enriched_by_code, fonts_dir=fonts_dir, raw_repo=raw_repo, html_bilingual_enabled=html_bilingual_enabled, phase_deadline_mono=phase_deadline_mono)
+    result["repetition_stats"] = repetition_stats
+    return result
+

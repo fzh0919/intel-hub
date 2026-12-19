@@ -10,9 +10,10 @@ from pydantic import ValidationError
 
 from src.common.schemas import ACTIVE_TOPICS, EveningStoryPlanItem
 from src.config import PipelineConfig
-from src.pipeline.evening_briefs import demote_stale, normalize_plan
+from src.pipeline.evening_briefs import normalize_plan
 from src.pipeline.morning_digest import _truncate_sentence  # noqa: F401  (re-export guard)
-from src.pipeline.digest_synthesizer import _safe_progress, _yesterday_evening_context  # noqa: F401
+from src.pipeline.digest_synthesizer import _safe_progress  # noqa: F401
+from src.pipeline.story_repetition import filter_repeats, load_previous_pm_memory
 
 
 def _entry(entry_id: int, topic: str, score: int = 8) -> dict[str, Any]:
@@ -215,113 +216,47 @@ def _plan_item(entry_id: int, key: str, *, tier: str = "deep") -> EveningStoryPl
         storyline_key=key, tier=tier)  # type: ignore[arg-type]
 
 
-class TestDemoteStale(unittest.TestCase):
-    def test_stale_repeat_demoted_with_normalized_key_and_per_key_cutoff(self) -> None:
-        item = _plan_item(1, "  Fed-Rate ")
-        entries = {1: {"id": 1, "extracted_at_ms": CUTOFF_MS - 1_000}}
-        yesterday = [{"storyline_key": "fed-rate", "created_at_ms": CUTOFF_MS}]
-        out, demoted = demote_stale([item], yesterday, entries)
-        self.assertEqual(out[0].tier, "brief")
-        self.assertEqual(demoted, {1})
+class TestFilterRepeats(unittest.TestCase):
+    def _memory(self) -> list[dict[str, Any]]:
+        return [{"ref": "2026-12-08-pm:E1", "headline": "重复事件", "storyline_key": "dup-key",
+                 "entities": [], "created_at_ms": CUTOFF_MS}]
 
-    def test_late_extraction_not_demoted_despite_old_ingest(self) -> None:
-        # Ingested/published yesterday, but extracted only today -> genuinely new coverage.
-        item = _plan_item(1, "fed-rate")
-        entries = {1: {"id": 1, "extracted_at_ms": CUTOFF_MS + 3_600_000,
-                       "ingested_at_ms": CUTOFF_MS - 86_400_000,
-                       "published_at_ms": CUTOFF_MS - 86_400_000}}
-        yesterday = [{"storyline_key": "fed-rate", "created_at_ms": CUTOFF_MS}]
-        out, demoted = demote_stale([item], yesterday, entries, cutoff_ms=CUTOFF_MS)
-        self.assertEqual(out[0].tier, "deep")
-        self.assertEqual(demoted, set())
+    def test_stale_repeat_dropped_and_excluded(self) -> None:
+        item = _plan_item(1, "dup-key")
+        entries = {1: {"id": 1, "published_at_ms": CUTOFF_MS - 1_000}}
+        kept, excluded, dropped = filter_repeats([item], self._memory(), entries, cutoff_ms=CUTOFF_MS)
+        self.assertEqual(kept, [])
+        self.assertEqual(excluded, {1})
+        self.assertEqual(dropped, ["重复事件"])
 
-    def test_explicit_cutoff_overrides_per_key_created_at(self) -> None:
-        item = _plan_item(2, "oil")
-        entries = {2: {"id": 2, "extracted_at_ms": CUTOFF_MS - 500}}
-        yesterday = [{"storyline_key": "oil", "created_at_ms": CUTOFF_MS - 10_000}]
-        # Per-key cutoff (older) would not demote; explicit later cutoff does.
-        out, demoted = demote_stale([item], yesterday, entries, cutoff_ms=CUTOFF_MS)
-        self.assertEqual(out[0].tier, "brief")
-        self.assertEqual(demoted, {2})
-
-    def test_brief_items_and_unmatched_keys_untouched(self) -> None:
-        brief = _plan_item(3, "oil", tier="brief")
-        other = _plan_item(4, "other")
-        entries = {3: {"extracted_at_ms": 0}, 4: {"extracted_at_ms": 0}}
-        yesterday = [{"storyline_key": "oil", "created_at_ms": CUTOFF_MS}]
-        out, demoted = demote_stale([brief, other], yesterday, entries, cutoff_ms=CUTOFF_MS)
-        self.assertEqual([i.tier for i in out], ["brief", "deep"])
-        self.assertEqual(demoted, set())
-
-    def test_demoted_item_not_upgraded_back_by_top_up(self) -> None:
-        env = Env()
-        stale_id = env.add_entry("headlines", score=9)
-        env.entries[stale_id]["extracted_at_ms"] = CUTOFF_MS - 1_000
-        spare_id = env.add_entry("headlines", score=8)
-        env.entries[spare_id]["extracted_at_ms"] = CUTOFF_MS + 1_000
-        stale = EveningStoryPlanItem(
-            topic="headlines", headline_hint="昨日旧闻", entry_ids=[stale_id],
-            storyline_key="stale-key", tier="deep")
-        demoted_items, demoted_ids = demote_stale(
-            [stale], [{"storyline_key": "STALE-KEY", "created_at_ms": CUTOFF_MS}],
-            env.entries, cutoff_ms=CUTOFF_MS)
-        self.assertEqual(demoted_items[0].tier, "brief")
-        out = normalize_plan(
-            demoted_items, env.by_topic, entries_by_id=env.entries, min_per_topic=1,
-            deep_max_per_topic=3, brief_max_per_topic=3, deep_max_total=10,
-            max_total=20, exclude_ids=demoted_ids)
-        deep_ids = {i for item in out if item.tier == "deep" for i in item.entry_ids}
-        self.assertNotIn(stale_id, deep_ids)  # exclude_ids stops top-up resurrecting it
-        self.assertIn(spare_id, deep_ids)     # top-up uses the fresh spare entry instead
-        brief_ids = {i for item in out if item.tier == "brief" for i in item.entry_ids}
-        self.assertIn(stale_id, brief_ids)
+    def test_newer_published_entry_kept_for_llm(self) -> None:
+        item = _plan_item(2, "dup-key")
+        entries = {2: {"id": 2, "published_at_ms": CUTOFF_MS + 1_000}}
+        kept, excluded, dropped = filter_repeats([item], self._memory(), entries, cutoff_ms=CUTOFF_MS)
+        self.assertEqual(kept, [item])
+        self.assertEqual(excluded, set())
+        self.assertEqual(dropped, [])
 
 
-class _FakeRecentStoryRepo:
+class _FakeMemoryRepo:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows, self.calls = rows, []
 
-    async def list_recent_stories(self, **kwargs: Any) -> list[dict[str, Any]]:
-        self.calls.append(kwargs)
+    async def build_reported_memory(self, run_keys: list[str]) -> list[dict[str, Any]]:
+        self.calls.append(list(run_keys))
         return list(self.rows)
 
 
-class _FakeYesterdayDigestRepo:
-    def __init__(self, created_at_ms: int) -> None:
-        self.created_at_ms, self.keys = created_at_ms, []
+class TestPreviousPmMemory(unittest.IsolatedAsyncioTestCase):
+    async def test_loads_only_previous_pm_key(self) -> None:
+        repo = _FakeMemoryRepo([{"ref": "2026-12-08-pm:E1", "created_at_ms": CUTOFF_MS}])
+        rows = await load_previous_pm_memory(repo, "2026-12-09")
+        self.assertEqual(repo.calls, [["2026-12-08-pm"]])
+        self.assertEqual(rows[0]["ref"], "2026-12-08-pm:E1")
 
-    async def get_digest(self, uk_date: str) -> dict[str, Any]:
-        self.keys.append(uk_date)
-        return {"uk_date": uk_date, "created_at_ms": self.created_at_ms}
-
-
-class TestYesterdayContextSameDayRerun(unittest.IsolatedAsyncioTestCase):
-    async def test_current_run_and_today_rows_filtered_not_self_demoted(self) -> None:
-        ref_ms = CUTOFF_MS + 86_400_000
-        rows = [
-            {"run_key": "2026-12-09-pm", "uk_date": "2026-12-09",
-             "storyline_key": "self-story", "created_at_ms": CUTOFF_MS},
-            {"run_key": "2026-12-09-am", "uk_date": "2026-12-09",
-             "storyline_key": "today-story", "created_at_ms": CUTOFF_MS},
-            {"run_key": "2026-12-08-pm", "uk_date": "2026-12-08",
-             "storyline_key": "old-story", "created_at_ms": CUTOFF_MS},
-        ]
-        repo = _FakeRecentStoryRepo(rows)
-        digest_repo = _FakeYesterdayDigestRepo(CUTOFF_MS)
-        filtered, cutoff = await _yesterday_evening_context(
-            story_repo=repo, digest_repo=digest_repo, ref_ms=ref_ms,
-            run_key="2026-12-09-pm", target_date="2026-12-09")
-        self.assertEqual(repo.calls, [{
-            "since_ms": ref_ms - 36 * 3_600_000, "edition": "evening", "limit": 30}])
-        self.assertEqual([r["storyline_key"] for r in filtered], ["old-story"])
-        self.assertEqual(cutoff, CUTOFF_MS)
-        self.assertTrue(digest_repo.keys[0].endswith("-pm"))
-        entries = {1: {"extracted_at_ms": CUTOFF_MS - 1}, 2: {"extracted_at_ms": CUTOFF_MS - 1}}
-        out, demoted = demote_stale(
-            [_plan_item(1, "self-story"), _plan_item(2, "old-story")],
-            filtered, entries, cutoff_ms=cutoff)
-        self.assertEqual([i.tier for i in out], ["deep", "brief"])  # self not demoted by itself
-        self.assertEqual(demoted, {2})
+    async def test_missing_builder_returns_empty_with_warning(self) -> None:
+        with self.assertLogs("src.pipeline.story_repetition", level="WARNING"):
+            self.assertEqual(await load_previous_pm_memory(object(), "2026-12-09"), [])
 
 
 if __name__ == "__main__":
