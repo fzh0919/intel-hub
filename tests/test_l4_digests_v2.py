@@ -118,9 +118,10 @@ class FakeIntelRepo:
         return self.by_topic
 
     async def fetch_unassigned_for_digest(
-        self, min_score: int, limit_per_topic: int = 25, exclude_source_ids: tuple[str, ...] = ()
+        self, min_score: int, limit_per_topic: int = 25, exclude_source_ids: tuple[str, ...] = (),
+        **kwargs: Any,
     ) -> dict[str, list[dict[str, Any]]]:
-        _ = (min_score, limit_per_topic, exclude_source_ids)
+        _ = (min_score, limit_per_topic, exclude_source_ids, kwargs)
         return self.by_topic
 
     async def get_entries_with_raw(self, intel_ids: list[int]) -> list[dict[str, Any]]:
@@ -559,7 +560,7 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
                 llm_client=llm, intel_repo=FakeIntelRepo(_by_topic_four()), digest_repo=digest_repo,
                 markdown_archive=FakeArchive(Path(tmp)), story_repo=story_repo,
                 web_search=object(), uk_date="2026-12-07", now_ms=NOW_MS,
-                tavily_budget=8, concurrency=2,
+                tavily_budget=8, concurrency=2, min_per_topic=2,
             )
         self.assertEqual(len(enrich_calls), 1)
         self.assertEqual(len(enrich_calls[0]["plan_items"]), 7)

@@ -143,8 +143,9 @@ class DefaultPackingUnchangedTests(unittest.TestCase):
 class SelectionPromptTierTests(unittest.TestCase):
     def _prompts(self) -> tuple[str, str]:
         yesterday = [
-            {"storyline_key": f"old-{i}", "topic": "finance",
+            {"ref": f"2026-12-08-pm:E{i + 1}", "storyline_key": f"old-{i}", "topic": "finance",
              "headline": f"昨日标题 {i}", "facts_text": "F" * 200,
+             "entities": ["Alpha Corp", "Beta Bank"],
              "brief": f"BRIEFONLY{i}"}
             for i in range(30)
         ]
@@ -168,14 +169,15 @@ class SelectionPromptTierTests(unittest.TestCase):
         self.assertIn("据 X 报道", user)
         self.assertIn("原样复用 storyline_key", user)
 
-    def test_yesterday_stories_read_facts_text_only_max_25(self) -> None:
+    def test_yesterday_memory_reads_facts_text_max_30_rows_200_chars(self) -> None:
         _system, user = self._prompts()
-        self.assertEqual(user.count('"facts_head"'), 25)
+        self.assertEqual(user.count('"facts_text":'), 30)
         self.assertNotIn("BRIEFONLY", user)
         self.assertIn("old-0", user)
-        self.assertNotIn("old-25", user)  # 26th row cut by [:25]
-        self.assertIn("F" * 120, user)
-        self.assertNotIn("F" * 121, user)
+        self.assertNotIn("old-30", user)  # 31st row cut by [:30]
+        self.assertIn("F" * 200, user)
+        self.assertNotIn("F" * 201, user)
+        self.assertIn("2026-12-08-pm:E1", user)
 
 
 if __name__ == "__main__":

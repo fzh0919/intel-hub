@@ -15,6 +15,13 @@ from src.pipeline.llm_client import SchemaValidationError, TransientLLMError
 
 logger = logging.getLogger(__name__)
 _LLM_FAILURES = (QuotaExceededError, RateLimitCooldownError, TransientLLMError, SchemaValidationError)
+_FOLLOW_UP_MAX_CHARS = 120
+
+
+def _is_ordinary_follow_up(item: Any) -> bool:
+    ref = item.get("follow_up_of") if isinstance(item, dict) else getattr(item, "follow_up_of", "")
+    major = item.get("major_turn") if isinstance(item, dict) else getattr(item, "major_turn", False)
+    return bool(str(ref or "").strip()) and not bool(major)
 
 
 def _truncate_sentence(text: str, limit: int = 420) -> str:
@@ -135,12 +142,15 @@ def _pop_upgradeable(
     queue: list[EveningStoryPlanItem], used: set[int], exclude_ids: set[int],
     entries_by_id: dict[int, dict[str, Any]],
 ) -> EveningStoryPlanItem | None:
-    """Pop first brief item not fully excluded; fully-excluded items stay for the brief phase."""
+    """Pop first brief item not fully excluded; fully-excluded and ordinary follow-ups stay brief."""
     index = 0
     while index < len(queue):
         ids = _unused_ids(queue[index], used)
         if not ids:
             queue.pop(index)
+            continue
+        if _is_ordinary_follow_up(queue[index]):
+            index += 1
             continue
         if exclude_ids and set(ids) <= exclude_ids:
             index += 1
@@ -180,9 +190,11 @@ def _top_up_one(
     if upgraded is not None:
         deep_list.append(upgraded)
         return True
+    reserved = {int(i) for item in brief_q[topic] if _is_ordinary_follow_up(item)
+                for i in (item.get("entry_ids") if isinstance(item, dict) else item.entry_ids) or []}
     for row in sorted_rows.get(topic) or []:
         row_id = int(row["id"])
-        if row_id in used or row_id in exclude_ids:
+        if row_id in used or row_id in exclude_ids or row_id in reserved:
             continue
         used.add(row_id)
         deep_list.append(_deterministic_item(topic, row))
@@ -252,86 +264,12 @@ def _fill_briefs(
             return
 
 
-def _norm_key(value: Any) -> str:
-    return str(value or "").strip().lower()
-
-
-def _field_of(obj: Any, name: str) -> Any:
-    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
-
-
-def _with_tier(item: Any, tier: str) -> Any:
-    if isinstance(item, dict):
-        out = dict(item)
-        out["tier"] = tier
-        return out
-    copy = getattr(item, "model_copy", None)
-    return copy(update={"tier": tier}) if callable(copy) else item
-
-
-def demote_stale(
-    items: list[Any],
-    yesterday: list[dict[str, Any]] | None,
-    entries_by_id: dict[int, dict[str, Any]] | None,
-    *,
-    cutoff_ms: int | None = None,
-) -> tuple[list[Any], set[int]]:
-    """Demote deep items repeating a yesterday evening storyline with no newer extraction.
-
-    An item is stale when its storyline_key (trimmed/lowercased) matches a yesterday
-    story and the newest ``extracted_at_ms`` among its entries is <= cutoff. Cutoff is
-    the explicit ``cutoff_ms`` when given, else the per-key max ``created_at_ms`` of the
-    matching yesterday rows. Returns (items, demoted_entry_ids) so callers can feed the
-    ids into ``normalize_plan(exclude_ids=...)`` and prevent top-up resurrecting them.
-    """
-    entries = entries_by_id or {}
-    rows = [r for r in (yesterday or []) if isinstance(r, dict)]
-    if not rows:
-        return list(items or []), set()
-    created_by_key: dict[str, int] = {}
-    row_keys: set[str] = set()
-    for row in rows:
-        key = _norm_key(row.get("storyline_key"))
-        if key:
-            row_keys.add(key)
-        created = row.get("created_at_ms")
-        if key and created is not None:
-            created_by_key[key] = max(created_by_key.get(key, 0), int(created))
-    out: list[Any] = []
-    demoted: set[int] = set()
-    for item in items or []:
-        if str(_field_of(item, "tier") or "deep").lower() != "deep":
-            out.append(item)
-            continue
-        key = _norm_key(_field_of(item, "storyline_key"))
-        if not key or key not in row_keys:
-            out.append(item)
-            continue
-        # Explicit cutoff applies to every key hit; otherwise fall back to per-key created_at_ms.
-        cutoff = int(cutoff_ms) if cutoff_ms is not None else created_by_key.get(key)
-        if cutoff is None:
-            out.append(item)
-            continue
-        entry_ids = [int(i) for i in (_field_of(item, "entry_ids") or [])]
-        if not entry_ids:
-            out.append(item)
-            continue
-        latest_extracted = max(
-            int((entries.get(i) or {}).get("extracted_at_ms") or 0) for i in entry_ids)
-        if latest_extracted <= cutoff:
-            out.append(_with_tier(item, "brief"))
-            demoted.update(entry_ids)
-        else:
-            out.append(item)
-    return out, demoted
-
-
 def normalize_plan(
     items: list[EveningStoryPlanItem],
     by_topic: dict[str, list[dict[str, Any]]],
     *,
     entries_by_id: dict[int, dict[str, Any]] | None = None,
-    min_per_topic: int = 1,
+    min_per_topic: int = 0,
     deep_max_per_topic: int = 3,
     brief_max_per_topic: int = 3,
     deep_max_total: int = 10,
@@ -437,6 +375,8 @@ def _brief_story_dict(
         "links": links,
         "upgraded_from_morning": False,
         "is_github_spotlight": False,
+        "follow_up_of": str(_item_field(item, "follow_up_of", "") or ""),
+        "major_turn": bool(_item_field(item, "major_turn", False)),
         "visual_blocks": {},
         "enrichment_stats": {"brief_fallback": bool(brief_fallback), "rule_only": bool(rule_only)},
     }
@@ -448,22 +388,31 @@ async def brief_one(
     """Condense one brief story (<=5 sentences, zero web search); degrade on LLM failure only."""
     entries = list(local_entries or [])
     headline_hint = str(_item_field(item, "headline_hint", "") or "")
+    ordinary_follow_up = _is_ordinary_follow_up(item)
     if _is_rule_only(item):
-        return _brief_story_dict(item, entries, headline_hint, _fallback_brief_text(entries),
-                                 brief_fallback=True, rule_only=True)
-    try:
-        sys_p, usr_p = build_brief_story_prompts(
-            uk_date=target_date, topic=str(_item_field(item, "topic", "") or ""),
-            headline_hint=headline_hint, entries=entries, now_ms=ref_ms)
-        result = await llm_client.complete_json(
-            stage="digest_brief", system_prompt=sys_p, user_prompt=usr_p,
-            schema_cls=BriefStorySummary, max_tokens=2048)
-    except _LLM_FAILURES as exc:
-        logger.warning("Brief fallback for '%s' (%s): %s", headline_hint[:40], type(exc).__name__, exc)
-        return _brief_story_dict(item, entries, headline_hint, _fallback_brief_text(entries),
-                                 brief_fallback=True, rule_only=False)
-    return _brief_story_dict(item, entries, str(result.headline), str(result.brief),
-                             brief_fallback=False, rule_only=False)
+        headline, facts, brief_fallback, rule_only = headline_hint, _fallback_brief_text(entries), True, True
+    else:
+        try:
+            sys_p, usr_p = build_brief_story_prompts(
+                uk_date=target_date, topic=str(_item_field(item, "topic", "") or ""),
+                headline_hint=headline_hint, entries=entries, now_ms=ref_ms,
+                follow_up=ordinary_follow_up)
+            result = await llm_client.complete_json(
+                stage="digest_brief", system_prompt=sys_p, user_prompt=usr_p,
+                schema_cls=BriefStorySummary, max_tokens=2048)
+            headline, facts, brief_fallback, rule_only = (
+                str(result.headline), str(result.brief), False, False)
+        except _LLM_FAILURES as exc:
+            logger.warning("Brief fallback for '%s' (%s): %s", headline_hint[:40], type(exc).__name__, exc)
+            headline, facts, brief_fallback, rule_only = (
+                headline_hint, _fallback_brief_text(entries), True, False)
+    if ordinary_follow_up and len(facts) > _FOLLOW_UP_MAX_CHARS:
+        logger.warning(
+            "Brief follow-up truncated to %d chars for '%s' (was %d)",
+            _FOLLOW_UP_MAX_CHARS, headline_hint[:40], len(facts))
+        facts = _truncate_sentence(facts, limit=_FOLLOW_UP_MAX_CHARS)
+    return _brief_story_dict(item, entries, headline, facts,
+                             brief_fallback=brief_fallback, rule_only=rule_only)
 
 
 async def run_briefs(

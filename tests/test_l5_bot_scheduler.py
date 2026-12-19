@@ -210,9 +210,10 @@ class FakeIntelAndDigestRepos:
         return list(self.digests.values())
 
     async def fetch_unassigned_for_digest(
-        self, min_score: int, limit_per_topic: int = 25, exclude_source_ids: tuple[str, ...] = ()
+        self, min_score: int, limit_per_topic: int = 25, exclude_source_ids: tuple[str, ...] = (),
+        **kwargs: Any,
     ) -> dict[str, list[dict[str, Any]]]:
-        _ = (min_score, limit_per_topic, exclude_source_ids)
+        _ = (min_score, limit_per_topic, exclude_source_ids, kwargs)
         return {
             "finance": [
                 {

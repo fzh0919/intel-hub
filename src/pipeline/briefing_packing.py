@@ -155,6 +155,7 @@ def build_brief_story_prompts(
     headline_hint: str,
     entries: list[dict[str, Any]],
     now_ms: int | None = None,
+    follow_up: bool = False,
 ) -> tuple[str, str]:
     """Build one compact Evening brief prompt reusing extracted summaries (no web evidence)."""
     nonce = secrets.token_hex(6)
@@ -167,6 +168,11 @@ def build_brief_story_prompts(
     wrapped, _ = wrap_untrusted(json.dumps(payload, ensure_ascii=False), nonce=nonce)
     schema = '{"headline": str(<=120), "brief": str(<=600)}'
     system = _system_guard(nonce, schema, now_ms=now_ms)
+    follow_up_note = (
+        "This is a follow-up of a previously reported story: write ONLY the increment "
+        "(new facts since the prior story, never repeat background), in <=120 characters. "
+        if follow_up else ""
+    )
     user = (
         f"Write one compact brief for the {uk_date} 20:00 UK Evening Digest, topic '{topic}'. "
         f"{_READABLE_ZH_STYLE} "
@@ -175,7 +181,9 @@ def build_brief_story_prompts(
         "appear in the entries; never invent or embellish anything, and write no advice, "
         "recommendations or predictions (不写建议). Attribute one-sided claims as 据 X 称 / "
         "官方表示. The headline must attribute the source as 据 X 报道 when a single outlet "
-        "is the source. Output JSON only.\n\n"
+        "is the source. "
+        f"{follow_up_note}"
+        "Output JSON only.\n\n"
         f"{wrapped}"
     )
     return system, user

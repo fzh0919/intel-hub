@@ -96,9 +96,10 @@ class StubIntelRepo:
         return len(self.inserted)
 
     async def fetch_unassigned_for_digest(
-        self, min_score: int, limit_per_topic: int = 25, exclude_source_ids: tuple[str, ...] = ()
+        self, min_score: int, limit_per_topic: int = 25, exclude_source_ids: tuple[str, ...] = (),
+        **kwargs: Any,
     ) -> dict[str, list[dict[str, Any]]]:
-        _ = (min_score, limit_per_topic)
+        _ = (min_score, limit_per_topic, kwargs)
         excluded = set(exclude_source_ids)
         return {
             topic: [row for row in rows if row.get("source_id") not in excluded]

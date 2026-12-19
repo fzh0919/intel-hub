@@ -89,12 +89,15 @@ class TestSelectionFailureRuleOnlyBriefs(unittest.IsolatedAsyncioTestCase):
 
 
 class TestSelectPlanConfig(unittest.IsolatedAsyncioTestCase):
-    async def _run(self, cutoff_ms: int | None, **kwargs: Any) -> tuple[ScriptedLLM, list[EveningStoryPlanItem]]:
+    async def _run(
+        self, cutoff_ms: int | None, **kwargs: Any,
+    ) -> tuple[ScriptedLLM, tuple[list[EveningStoryPlanItem], dict[str, Any]]]:
         pool = _big_pool()
         llm = ScriptedLLM({"digest_select": lambda *_: (_ for _ in ()).throw(TransientLLMError("x"))})
         plan = await _select_plan(
             llm, "2026-12-09", pool, [], min_per_topic=1, max_per_topic=3, max_total=20, ref_ms=NOW_MS,
-            yesterday_stories=[{"storyline_key": "k", "run_key": "2026-12-08-pm", "created_at_ms": 1}],
+            yesterday_memory=[{"ref": "2026-12-08-pm:E1", "storyline_key": "k",
+                               "headline": "k", "entities": [], "created_at_ms": 1}],
             yesterday_cutoff_ms=cutoff_ms, **kwargs)
         return llm, plan
 
@@ -108,14 +111,18 @@ class TestSelectPlanConfig(unittest.IsolatedAsyncioTestCase):
             {"topic": "headlines", "headline_hint": "h", "entry_ids": [11], "tier": "brief", "rule_only": True})
         self.assertTrue(item.rule_only)  # exclude=True does not stop parsing it from LLM JSON
         llm = ScriptedLLM({"digest_select": EveningSelectionPlan(stories=[item])})
-        plan = await _select_plan(
+        plan, _stats = await _select_plan(
             llm, "2026-12-09", pool, [], min_per_topic=1, max_per_topic=3, max_total=20, ref_ms=NOW_MS)
         self.assertTrue(plan)
         self.assertFalse(any(p.rule_only for p in plan))
 
-    async def test_no_cutoff_skips_demotion(self) -> None:
-        with patch("src.pipeline.digest_synthesizer.demote_stale", side_effect=lambda items, *a, **k: (items, set())) as demote:
-            await self._run(None)
-            demote.assert_not_called()
+    async def test_no_cutoff_keeps_matching_items(self) -> None:
+        _llm, (plan, stats) = await self._run(None)
+        self.assertTrue(plan)
+        self.assertEqual(stats["stale_dropped"], 0)
+        with patch(
+            "src.pipeline.digest_synthesizer.filter_repeats",
+            side_effect=lambda items, *a, **k: (items, set(k.get("exclude_ids") or ()), []),
+        ) as filt:
             await self._run(123)
-            demote.assert_called_once()
+            filt.assert_called_once()
