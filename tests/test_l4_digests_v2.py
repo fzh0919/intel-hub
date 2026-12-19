@@ -14,6 +14,8 @@ from src.common.schemas import (
     EveningStoryDossier,
     EveningStoryPlanItem,
     MorningItem,
+    MorningPlan,
+    MorningPlanItem,
     MorningSectionSummary,
     WeeklyMetaResult,
     WeeklyTrajectoryItem,
@@ -106,6 +108,7 @@ class FakeIntelRepo:
         min_score: int = 6,
         limit_per_topic: int = 12,
         exclude_source_ids: tuple[str, ...] = (),
+        exclude_claimed: bool = False,
     ) -> dict[str, list[dict[str, Any]]]:
         self.recent_calls.append(
             {
@@ -113,6 +116,7 @@ class FakeIntelRepo:
                 "min_score": min_score,
                 "limit": limit_per_topic,
                 "exclude_source_ids": exclude_source_ids,
+                "exclude_claimed": exclude_claimed,
             }
         )
         return self.by_topic
@@ -282,19 +286,23 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
                 return MorningSectionSummary(
                     topic="finance", overview="金融板块隔夜偏强。",
                     items=[MorningItem(
-                        story_code="X9", topic="finance", headline="NVDA 财报",
+                        story_code="M2", topic="finance", headline="NVDA 财报",
                         brief="营收超预期 & 指引上调", entry_ids=[102],
                     )],
                 )
             return MorningSectionSummary(
                 topic="headlines", overview="头条聚焦央行 <政策>。",
                 items=[MorningItem(
-                    story_code="X1", topic="headlines", headline="Fed <script> 降息",
+                    story_code="M1", topic="headlines", headline="Fed <script> 降息",
                     brief="核心事实，id 999 是编造的。", entry_ids=[101, 999],
                 )],
             )
 
-        llm = ScriptedLLM({"morning_brief": section})
+        plan = MorningPlan(stories=[
+            MorningPlanItem(topic="headlines", entry_ids=[101], headline_hint="央行降息"),
+            MorningPlanItem(topic="finance", entry_ids=[102], headline_hint="NVDA 财报"),
+        ])
+        llm = ScriptedLLM({"morning_plan": plan, "morning_brief": section})
         digest_repo, story_repo = FakeDigestRepo(), FakeStoryRepo()
 
         intel_repo = FakeIntelRepo(by_topic)
@@ -309,7 +317,10 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(res["status"], "synthesized")
             self.assertEqual(intel_repo.recent_calls[-1]["exclude_source_ids"], ("rss_noahpinion",))
+            self.assertTrue(intel_repo.recent_calls[-1]["exclude_claimed"])
             self.assertEqual(res["uk_date"], MORNING_KEY)
+            self.assertFalse(res["planner_fallback"])
+            self.assertEqual(res["repetition_stats"]["planned"], 2)
             self.assertTrue(res["archive_path"].endswith("2026-12-07-am.md"))
             self.assertIn(MORNING_KEY, archive.daily)
 
@@ -343,7 +354,11 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
         def boom(_sys: str, _usr: str) -> Any:
             raise SchemaValidationError("bad morning json")
 
-        llm = ScriptedLLM({"morning_brief": boom})
+        llm = ScriptedLLM({
+            "morning_plan": MorningPlan(stories=[MorningPlanItem(
+                topic="headlines", entry_ids=[201], headline_hint="隔夜要闻甲")]),
+            "morning_brief": boom,
+        })
         digest_repo, story_repo = FakeDigestRepo(), FakeStoryRepo()
         with tempfile.TemporaryDirectory() as tmp:
             res = await run_morning_brief(
@@ -358,7 +373,7 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("⚠️", res["telegram_chunks"][0])
         self.assertIs(digest_repo.commits[-1]["claim_entries"], False)
         brief = story_repo.replace_calls[-1]["stories"][0]["facts_text"]
-        self.assertLessEqual(len(brief), 420)
+        self.assertEqual(brief, long_summary)
         self.assertTrue(brief.endswith("。"))
         self.assertNotIn("…", brief)
 
@@ -372,7 +387,11 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
                 items=[MorningItem(story_code="M1", topic=topic, headline="头条", brief="事实")],
             )
 
-        llm = ScriptedLLM({"morning_brief": section})
+        llm = ScriptedLLM({
+            "morning_plan": MorningPlan(stories=[MorningPlanItem(
+                topic="headlines", entry_ids=[301], headline_hint="头条")]),
+            "morning_brief": section,
+        })
         intel_repo = FakeIntelRepo(by_topic)
         with tempfile.TemporaryDirectory() as tmp:
             res = await run_morning_brief(
@@ -383,8 +402,9 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["status"], "synthesized")
         self.assertEqual(intel_repo.raw_calls, [[301]])
         self.assertTrue(any("full raw text for 301" in call["user_prompt"] for call in llm.calls))
-        self.assertTrue(all(call["stage"] == "morning_brief" for call in llm.calls))
-        self.assertTrue(all(call["schema_cls"] is MorningSectionSummary for call in llm.calls))
+        self.assertEqual([call["stage"] for call in llm.calls], ["morning_plan", "morning_brief"])
+        self.assertIs(llm.calls[0]["schema_cls"], MorningPlan)
+        self.assertTrue(all(call["schema_cls"] is MorningSectionSummary for call in llm.calls[1:]))
 
     async def test_morning_brief_renders_multisource_links_with_labels(self) -> None:
         rss = _entry(401, "headlines", url="https://news.example.com/a")
@@ -404,7 +424,11 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
                 )],
             )
 
-        llm = ScriptedLLM({"morning_brief": section})
+        llm = ScriptedLLM({
+            "morning_plan": MorningPlan(stories=[MorningPlanItem(
+                topic="headlines", entry_ids=[401, 402, 403], headline_hint="合并故事")]),
+            "morning_brief": section,
+        })
         with tempfile.TemporaryDirectory() as tmp:
             res = await run_morning_brief(
                 llm_client=llm, intel_repo=FakeIntelRepo(by_topic), digest_repo=FakeDigestRepo(),
@@ -428,21 +452,27 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
         def section(_sys: str, user: str) -> MorningSectionSummary:
             topic = _topic_from_prompt(user)
             rows = by_topic.get(topic) or []
+            base = {"headlines": 0, "politics": 5, "finance": 10, "tech_ai": 15}[topic]
             items = [
                 MorningItem(
-                    story_code=f"S{idx}", topic=topic, headline=f"{topic} 故事 {idx}",
+                    story_code=f"M{base + idx}", topic=topic, headline=f"{topic} 故事 {idx}",
                     brief=("详细事实与背景。" * 200)[:1200], entry_ids=[int(row["id"])],
                 )
                 for idx, row in enumerate(rows[:5], start=1)
             ]
             return MorningSectionSummary(topic=topic, overview="详细概览。", items=items)
 
-        llm = ScriptedLLM({"morning_brief": section})
+        plan = MorningPlan(stories=[
+            MorningPlanItem(topic=topic, entry_ids=[int(row["id"])], headline_hint=f"{topic} {idx}")
+            for topic in ("headlines", "politics", "finance", "tech_ai")
+            for idx, row in enumerate(by_topic.get(topic) or [], start=1)
+        ])
+        llm = ScriptedLLM({"morning_plan": plan, "morning_brief": section})
         with tempfile.TemporaryDirectory() as tmp:
             res = await run_morning_brief(
                 llm_client=llm, intel_repo=FakeIntelRepo(by_topic), digest_repo=FakeDigestRepo(),
                 story_repo=FakeStoryRepo(), markdown_archive=FakeArchive(Path(tmp)),
-                uk_date="2026-12-07", now_ms=NOW_MS,
+                uk_date="2026-12-07", now_ms=NOW_MS, max_total_stories=20,
             )
         joined = "".join(res["telegram_chunks"])
         for code in range(1, 21):
@@ -469,7 +499,11 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
                 )],
             )
 
-        llm = ScriptedLLM({"morning_brief": section})
+        plan = MorningPlan(stories=[
+            MorningPlanItem(topic="headlines", entry_ids=[601], headline_hint="头条正常"),
+            MorningPlanItem(topic="finance", entry_ids=[602], headline_hint="金融降级"),
+        ])
+        llm = ScriptedLLM({"morning_plan": plan, "morning_brief": section})
         story_repo = FakeStoryRepo()
         with tempfile.TemporaryDirectory() as tmp:
             res = await run_morning_brief(
@@ -482,30 +516,42 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("降级摘要", "\n".join(res["telegram_chunks"]))
         stories = story_repo.replace_calls[-1]["stories"]
         finance_story = next(story for story in stories if story["topic"] == "finance")
-        self.assertLessEqual(len(finance_story["facts_text"]), 420)
+        self.assertEqual(finance_story["headline"], "金融降级")
+        self.assertEqual(finance_story["facts_text"], long_summary)
         self.assertTrue(finance_story["facts_text"].endswith("。"))
         self.assertFalse(finance_story["facts_text"].endswith("…"))
         self.assertTrue(any(story["topic"] == "headlines" and story["facts_text"] == "LLM 事实。" for story in stories))
 
-    async def test_morning_all_transient_failure_reraises(self) -> None:
+    async def test_morning_all_writer_failure_degrades_from_plan(self) -> None:
         by_topic = {
-            "headlines": [_entry(701, "headlines")],
-            "finance": [_entry(702, "finance")],
+            "headlines": [_entry(701, "headlines", headline="头条计划", summary="头条摘要。")],
+            "finance": [_entry(702, "finance", headline="金融计划", summary="金融摘要。")],
         }
 
         def boom(_sys: str, _usr: str) -> Any:
             raise TransientLLMError("upstream 503")
 
+        plan = MorningPlan(stories=[
+            MorningPlanItem(topic="headlines", entry_ids=[701], headline_hint="头条计划"),
+            MorningPlanItem(topic="finance", entry_ids=[702], headline_hint="金融计划"),
+        ])
         digest_repo = FakeDigestRepo()
+        story_repo = FakeStoryRepo()
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(TransientLLMError):
-                await run_morning_brief(
-                    llm_client=ScriptedLLM({"morning_brief": boom}), intel_repo=FakeIntelRepo(by_topic),
-                    digest_repo=digest_repo, story_repo=FakeStoryRepo(),
-                    markdown_archive=FakeArchive(Path(tmp)),
-                    uk_date="2026-12-07", now_ms=NOW_MS,
-                )
-        self.assertEqual(digest_repo.commits, [])
+            res = await run_morning_brief(
+                llm_client=ScriptedLLM({"morning_plan": plan, "morning_brief": boom}),
+                intel_repo=FakeIntelRepo(by_topic),
+                digest_repo=digest_repo, story_repo=story_repo,
+                markdown_archive=FakeArchive(Path(tmp)),
+                uk_date="2026-12-07", now_ms=NOW_MS,
+            )
+        self.assertEqual(res["status"], "synthesized")
+        self.assertEqual(res["degraded_topics"], ["headlines", "finance"])
+        self.assertEqual(res["entry_count"], 2)
+        self.assertEqual(len(digest_repo.commits), 1)
+        stories = story_repo.replace_calls[-1]["stories"]
+        self.assertEqual([story["headline"] for story in stories], ["头条计划", "金融计划"])
+        self.assertEqual([story["facts_text"] for story in stories], ["头条摘要。", "金融摘要。"])
 
     def test_truncate_sentence_respects_boundaries(self) -> None:
         text = "细节" * 60 + "。" + "尾巴" * 100
@@ -742,7 +788,11 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
                 items=[MorningItem(story_code="M1", topic=topic, headline="头条", brief="事实")],
             )
 
-        llm = ScriptedLLM({"morning_brief": section})
+        llm = ScriptedLLM({
+            "morning_plan": MorningPlan(stories=[MorningPlanItem(
+                topic="headlines", entry_ids=[1], headline_hint="头条")]),
+            "morning_brief": section,
+        })
         story_repo = FakeStoryRepo()
         with tempfile.TemporaryDirectory() as tmp:
             archive = FakeArchive(Path(tmp))

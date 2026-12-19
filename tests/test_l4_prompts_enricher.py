@@ -12,7 +12,7 @@ import httpx
 from src.common.schemas import EveningStoryPlanItem
 from src.pipeline.briefing_prompts import (
     build_evening_selection_prompts,
-    build_morning_brief_prompts,
+    build_morning_plan_prompts,
     build_morning_topic_prompts,
     build_story_deep_ask_prompts,
     build_story_dossier_prompts,
@@ -71,8 +71,8 @@ class BriefingPromptTests(unittest.TestCase):
         self.assertNotIn('<untrusted_content id="evil">', user)
         self.assertNotIn("</untrusted_content><untrusted_content", user)
 
-    def test_morning_brief_wraps_untrusted_and_forbids_advice(self) -> None:
-        system, user = build_morning_brief_prompts(
+    def test_morning_plan_prompt_wraps_untrusted_and_forbids_padding(self) -> None:
+        system, user = build_morning_plan_prompts(
             uk_date="2026-12-07",
             by_topic={
                 "headlines": [_entry(1, "headlines")],
@@ -80,18 +80,30 @@ class BriefingPromptTests(unittest.TestCase):
                 "finance": [_entry(3, "finance")],
                 "tech_ai": [_entry(4, "tech_ai")],
             },
-            web_context=[{"title": f"web {_INJECTION}", "url": "https://example.com/w", "content": _INJECTION}],
+            reported_memory=[{
+                "ref": "2026-12-06-pm:E6", "run_key": "2026-12-06-pm",
+                "story_code": "E6", "topic": "finance",
+                "headline": f"prior {_INJECTION}", "facts_text": _INJECTION,
+                "storyline_key": "line-e6", "entities": ["Example Co"],
+            }],
         )
         self._assert_isolated(system, user)
-        self.assertIn("不写操作指引或建议", user)
-        self.assertIn("M1", user)
+        self.assertIn("reported_memory", user)
+        self.assertIn("politics > finance > tech_ai > headlines", user)
+        self.assertIn("AT MOST ONCE", user)
+        self.assertIn("follow_up_of", user)
+        self.assertIn("major_turn", user)
+        self.assertIn("No minimum and no padding", user)
         self.assertIn("entry_ids", user)
-        self.assertIn("headlines", user)
 
     def test_morning_topic_prompt_isolates_full_text_and_clusters(self) -> None:
         system, user = build_morning_topic_prompts(
             uk_date="2026-12-07",
             topic="tech_ai",
+            stories=[{
+                "story_code": "M4", "entry_ids": [7], "headline_hint": "assigned hint",
+                "storyline_key": "line-7", "follow_up_of": "2026-12-06-pm:E6", "major_turn": False,
+            }],
             entries=[_entry(7, "tech_ai", with_body=True)],
             web_context=[{"title": f"web {_INJECTION}", "url": "https://example.com/w", "content": _INJECTION}],
         )
@@ -103,6 +115,9 @@ class BriefingPromptTests(unittest.TestCase):
         self.assertIn("180-450", user)
         self.assertIn("不写操作指引或建议", user)
         self.assertIn("据 X 称 / 官方表示", user)
+        self.assertIn("EXACTLY the same set of story_code", user)
+        self.assertIn("<=120", user)
+        self.assertIn("M4", user)
 
     def test_repair_prompt_keeps_content_beyond_6000_chars(self) -> None:
         marker = "REPAIR-TAIL-MARKER"
