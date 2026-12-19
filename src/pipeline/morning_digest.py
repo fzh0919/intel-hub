@@ -372,6 +372,13 @@ async def _synthesize_sections(
         for topic, stories in active:
             group.create_task(run_one(topic, stories))
 
+    # Total transient outage: raise so the scheduler backs off and retries instead of
+    # shipping a fully degraded brief. Partial failures still degrade from the plan.
+    transient = [exc for exc in failures.values() if isinstance(exc, _TRANSIENT_FAILURES)]
+    succeeded = sum(1 for topic, _ in active if results.get(topic) is not None)
+    if active and succeeded == 0 and transient:
+        raise transient[-1]
+
     sections: list[dict[str, Any]] = []
     degraded: list[str] = []
     for topic in ACTIVE_TOPICS:

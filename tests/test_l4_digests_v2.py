@@ -522,7 +522,7 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(finance_story["facts_text"].endswith("…"))
         self.assertTrue(any(story["topic"] == "headlines" and story["facts_text"] == "LLM 事实。" for story in stories))
 
-    async def test_morning_all_writer_failure_degrades_from_plan(self) -> None:
+    async def test_morning_all_writer_transient_failure_raises_for_retry(self) -> None:
         by_topic = {
             "headlines": [_entry(701, "headlines", headline="头条计划", summary="头条摘要。")],
             "finance": [_entry(702, "finance", headline="金融计划", summary="金融摘要。")],
@@ -538,20 +538,16 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
         digest_repo = FakeDigestRepo()
         story_repo = FakeStoryRepo()
         with tempfile.TemporaryDirectory() as tmp:
-            res = await run_morning_brief(
-                llm_client=ScriptedLLM({"morning_plan": plan, "morning_brief": boom}),
-                intel_repo=FakeIntelRepo(by_topic),
-                digest_repo=digest_repo, story_repo=story_repo,
-                markdown_archive=FakeArchive(Path(tmp)),
-                uk_date="2026-12-07", now_ms=NOW_MS,
-            )
-        self.assertEqual(res["status"], "synthesized")
-        self.assertEqual(res["degraded_topics"], ["headlines", "finance"])
-        self.assertEqual(res["entry_count"], 2)
-        self.assertEqual(len(digest_repo.commits), 1)
-        stories = story_repo.replace_calls[-1]["stories"]
-        self.assertEqual([story["headline"] for story in stories], ["头条计划", "金融计划"])
-        self.assertEqual([story["facts_text"] for story in stories], ["头条摘要。", "金融摘要。"])
+            with self.assertRaises(TransientLLMError):
+                await run_morning_brief(
+                    llm_client=ScriptedLLM({"morning_plan": plan, "morning_brief": boom}),
+                    intel_repo=FakeIntelRepo(by_topic),
+                    digest_repo=digest_repo, story_repo=story_repo,
+                    markdown_archive=FakeArchive(Path(tmp)),
+                    uk_date="2026-12-07", now_ms=NOW_MS,
+                )
+        self.assertEqual(digest_repo.commits, [])
+        self.assertEqual(story_repo.replace_calls, [])
 
     def test_truncate_sentence_respects_boundaries(self) -> None:
         text = "细节" * 60 + "。" + "尾巴" * 100

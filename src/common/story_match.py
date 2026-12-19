@@ -42,18 +42,27 @@ GENERIC_ENTITIES: frozenset[str] = frozenset(
     }
 )
 
-# Thresholds for the strict same-event rule (see docs/plans and ADR 0006).
-RATIO_THRESHOLD_TWO_ENTITIES = 0.35
+# Precision-first thresholds for the strict same-event rule (see ADR 0006). A looser
+# "two shared entities + medium headline overlap" rule was dropped: distinct same-actor
+# events commonly reach 0.35-0.55 headline similarity, so medium overlaps are left to the
+# LLM planner/selection call, which sees every topic at once.
 RATIO_THRESHOLD_ONE_ENTITY = 0.6
 MIN_SHARED_ENTITIES = 1
-MIN_SHARED_ENTITIES_STRICT = 2
 
 _KEEP_WORD_RE = re.compile(r"[\w]+", re.UNICODE)
+# Leading source attribution such as "据 Example News 报道，" inflates similarity between briefs.
+_ATTRIBUTION_RE = re.compile(r"^\s*据\s*[^，,:：]{1,40}?\s*(?:报道|消息|称)\s*[，,:：]?\s*")
+_ENTITY_SEP_RE = re.compile(r"[\s_\-]+")
+
+
+def _strip_attribution(text: str) -> str:
+    return _ATTRIBUTION_RE.sub("", text, count=1)
 
 
 def _normalize_headline(text: str) -> str:
-    """Lowercase NFKC headline with whitespace and punctuation removed."""
-    return "".join(_KEEP_WORD_RE.findall(unicodedata.normalize("NFKC", text).lower()))
+    """Lowercase NFKC headline without leading attribution, whitespace or punctuation."""
+    cleaned = _strip_attribution(unicodedata.normalize("NFKC", text))
+    return "".join(_KEEP_WORD_RE.findall(cleaned.lower()))
 
 
 def headline_ratio(a: str, b: str) -> float:
@@ -66,12 +75,13 @@ def headline_ratio(a: str, b: str) -> float:
 
 
 def _clean_entity(value: str) -> str:
-    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", value).strip().lower())
+    """NFKC lowercase with `_`/`-`/whitespace runs collapsed (UNITED_STATES -> united states)."""
+    return _ENTITY_SEP_RE.sub(" ", unicodedata.normalize("NFKC", value).lower()).strip()
 
 
-def entity_tokens(entities: Iterable[Any] | None) -> set[str]:
-    """Return non-generic lowercase entity names/ids from strings or entity dicts."""
-    out: set[str] = set()
+def entity_groups(entities: Iterable[Any] | None) -> list[frozenset[str]]:
+    """One token set per non-generic entity; a dict's canonical_id and display_name share a set."""
+    groups: list[frozenset[str]] = []
     for item in entities or ():
         if isinstance(item, Mapping):
             raw_values = [str(item.get("canonical_id") or ""), str(item.get("display_name") or "")]
@@ -79,11 +89,26 @@ def entity_tokens(entities: Iterable[Any] | None) -> set[str]:
             raw_values = [item]
         else:
             continue
-        for raw in raw_values:
-            cleaned = _clean_entity(raw)
-            if cleaned and cleaned not in GENERIC_ENTITIES:
-                out.add(cleaned)
-    return out
+        tokens = {cleaned for raw in raw_values if (cleaned := _clean_entity(raw))}
+        if tokens and not tokens & GENERIC_ENTITIES:
+            groups.append(frozenset(tokens))
+    return groups
+
+
+def entity_tokens(entities: Iterable[Any] | None) -> set[str]:
+    """Return all non-generic lowercase entity names/ids from strings or entity dicts."""
+    return {token for group in entity_groups(entities) for token in group}
+
+
+def shared_entity_count(a: Iterable[Any] | None, b: Iterable[Any] | None) -> int:
+    """Count distinct entities present on both sides (each entity counts once)."""
+    groups_a, groups_b = entity_groups(a), entity_groups(b)
+    tokens_a = {token for group in groups_a for token in group}
+    tokens_b = {token for group in groups_b for token in group}
+    return min(
+        len({group for group in groups_a if group & tokens_b}),
+        len({group for group in groups_b if group & tokens_a}),
+    )
 
 
 def is_same_event(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
@@ -92,13 +117,11 @@ def is_same_event(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     key_b = str(b.get("storyline_key") or "").strip().lower()
     if key_a and key_a == key_b:
         return True
-    shared = entity_tokens(a.get("entities")) & entity_tokens(b.get("entities"))
+    shared = shared_entity_count(a.get("entities"), b.get("entities"))
+    if shared < MIN_SHARED_ENTITIES:
+        return False
     ratio = headline_ratio(str(a.get("headline") or ""), str(b.get("headline") or ""))
-    if len(shared) >= MIN_SHARED_ENTITIES_STRICT and ratio >= RATIO_THRESHOLD_TWO_ENTITIES:
-        return True
-    if len(shared) >= MIN_SHARED_ENTITIES and ratio >= RATIO_THRESHOLD_ONE_ENTITY:
-        return True
-    return False
+    return ratio >= RATIO_THRESHOLD_ONE_ENTITY
 
 
 def previous_issue_key(uk_date: str, suffix: str = "pm") -> str:

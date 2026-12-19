@@ -406,8 +406,10 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
         def empty_headline(_sys: str, _user: str) -> Any:
             return SimpleNamespace(overview="空标题", items=[
                 SimpleNamespace(story_code="M1", headline=" ", brief="事实")])
+        # A transient failure of every writer raises for scheduler retry (see the outage test);
+        # schema-level writer failures still degrade from the plan.
         variants = (
-            ("transient", raise_transient), ("missing", missing_codes), ("wrong", wrong_code),
+            ("missing", missing_codes), ("wrong", wrong_code),
             ("duplicate", duplicate_code), ("empty", empty_headline),
         )
         for name, handler in variants:
@@ -431,6 +433,53 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("旧候选二", rendered)
                 self.assertNotIn("旧摘要二", rendered)
                 self.assertEqual(digest_repo.commits[-1]["entry_ids"], [1])
+    async def test_total_transient_writer_outage_raises_without_commit(self) -> None:
+        by_topic = {"headlines": [_entry(1, "headlines", headline="计划标题一", summary="计划摘要一。")]}
+        plan = MorningPlan(stories=[
+            MorningPlanItem(topic="headlines", entry_ids=[1], headline_hint="计划标题一"),
+        ])
+
+        def raise_transient(_sys: str, _user: str) -> Any:
+            raise TransientLLMError("writer 503")
+        digest_repo = FakeDigestRepo()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(TransientLLMError):
+                await run_morning_brief(
+                    llm_client=ScriptedLLM({"morning_plan": plan, "morning_brief": raise_transient}),
+                    intel_repo=FakeIntelRepo(by_topic), digest_repo=digest_repo,
+                    story_repo=FakeStoryRepo(), markdown_archive=FakeArchive(Path(tmp)),
+                    uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+                )
+        self.assertEqual(digest_repo.commits, [])
+
+    async def test_partial_transient_writer_failure_degrades_only_that_topic(self) -> None:
+        by_topic = {
+            "headlines": [_entry(1, "headlines", headline="头条计划", summary="头条摘要。")],
+            "finance": [_entry(2, "finance", headline="金融计划", summary="金融摘要。")],
+        }
+        plan = MorningPlan(stories=[
+            MorningPlanItem(topic="headlines", entry_ids=[1], headline_hint="头条计划"),
+            MorningPlanItem(topic="finance", entry_ids=[2], headline_hint="金融计划"),
+        ])
+
+        def writer(_sys: str, user: str) -> MorningSectionSummary:
+            if "头条计划" in user:
+                raise TransientLLMError("writer 503")
+            return MorningSectionSummary(topic="finance", overview="金融概览", items=[
+                MorningItem(story_code="M2", topic="finance", headline="金融成稿", brief="金融事实。")])
+        story_repo = FakeStoryRepo()
+        with tempfile.TemporaryDirectory() as tmp:
+            res = await run_morning_brief(
+                llm_client=ScriptedLLM({"morning_plan": plan, "morning_brief": writer}),
+                intel_repo=FakeIntelRepo(by_topic), digest_repo=FakeDigestRepo(),
+                story_repo=story_repo, markdown_archive=FakeArchive(Path(tmp)),
+                uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+            )
+        self.assertEqual(res["status"], "synthesized")
+        self.assertEqual(res["degraded_topics"], ["headlines"])
+        headlines = [story["headline"] for story in story_repo.replace_calls[-1]["stories"]]
+        self.assertEqual(headlines, ["头条计划", "金融成稿"])
+
     async def test_empty_sections_and_all_empty_plan(self) -> None:
         by_topic = {
             "headlines": [_entry(1, "headlines", headline="计划头条", summary="计划摘要。")],

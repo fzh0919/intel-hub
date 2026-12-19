@@ -7,11 +7,11 @@ import unittest
 from src.common.story_match import (
     GENERIC_ENTITIES,
     RATIO_THRESHOLD_ONE_ENTITY,
-    RATIO_THRESHOLD_TWO_ENTITIES,
     entity_tokens,
     headline_ratio,
     is_same_event,
     previous_issue_key,
+    shared_entity_count,
 )
 
 
@@ -35,20 +35,36 @@ class StoryMatchTests(unittest.TestCase):
         b = _sig("Unrelated words entirely", "story-line-1")
         self.assertTrue(is_same_event(a, b))
 
-    def test_two_shared_entities_with_low_ratio_matches(self) -> None:
-        # Headlines share very little text, but two non-generic entities are shared.
+    def test_two_shared_entities_with_medium_ratio_no_longer_match(self) -> None:
+        # Precision-first: medium headline overlap is left to the LLM even with two entities.
         a = _sig("Acme Corp and Globex open new factory", entities=["Acme Corp", "Globex"])
         b = _sig("Regulator questions Acme Corp and Globex on pricing", entities=["Acme Corp", "Globex"])
-        ratio = headline_ratio(a["headline"], b["headline"])
-        self.assertGreaterEqual(ratio, RATIO_THRESHOLD_TWO_ENTITIES)
-        self.assertLess(ratio, RATIO_THRESHOLD_ONE_ENTITY)
-        self.assertTrue(is_same_event(a, b))
+        self.assertLess(headline_ratio(a["headline"], b["headline"]), RATIO_THRESHOLD_ONE_ENTITY)
+        self.assertFalse(is_same_event(a, b))
 
-    def test_two_shared_entities_with_ratio_below_threshold_does_not_match(self) -> None:
-        a = _sig("Acme Corp bids for Initech", entities=["Acme Corp", "Initech"])
-        b = _sig("Completely unrelated report on Initech and Acme Corp", entities=["Acme Corp", "Initech"])
-        ratio = headline_ratio(a["headline"], b["headline"])
-        self.assertLess(ratio, RATIO_THRESHOLD_TWO_ENTITIES)
+    def test_canonical_and_display_name_count_as_one_entity(self) -> None:
+        ents = [{"canonical_id": "ACME", "display_name": "Acme Corp"},
+                {"canonical_id": "UNITED_STATES", "display_name": "United States"}]
+        self.assertEqual(shared_entity_count(ents, ents), 1)
+        a = {"headline": "Acme Corp 发布生物学猜想资助计划", "storyline_key": "", "entities": ents}
+        b = {"headline": "Acme Corp 屏蔽预训练研究请求", "storyline_key": "", "entities": ents}
+        self.assertFalse(is_same_event(a, b))
+
+    def test_canonical_generic_ids_are_filtered(self) -> None:
+        self.assertEqual(entity_tokens([{"canonical_id": "UNITED_STATES", "display_name": "US"},
+                                        {"canonical_id": "EUROPEAN-UNION", "display_name": ""}]), set())
+
+    def test_leading_attribution_does_not_inflate_similarity(self) -> None:
+        plain = headline_ratio("零售销量增长 0.3%", "建筑公司串标影响逾千个项目")
+        attributed = headline_ratio("据 Example News 报道，零售销量增长 0.3%",
+                                    "据 Example News 报道，建筑公司串标影响逾千个项目")
+        self.assertEqual(plain, attributed)
+        self.assertEqual(headline_ratio("据 Example Wire 报道，Acme 收购 Globex", "Acme 收购 Globex"), 1.0)
+
+    def test_distinct_bills_sharing_actor_do_not_merge(self) -> None:
+        a = _sig("众议院通过限制进口汽车法案，送交总统", entities=["Jane Doe", "House of Delegates"])
+        b = _sig("国家公园追加36亿拨款法案送交总统", entities=["Jane Doe", "House of Delegates"])
+        self.assertLess(headline_ratio(a["headline"], b["headline"]), RATIO_THRESHOLD_ONE_ENTITY)
         self.assertFalse(is_same_event(a, b))
 
     def test_one_shared_entity_with_high_ratio_matches(self) -> None:
@@ -60,9 +76,7 @@ class StoryMatchTests(unittest.TestCase):
     def test_one_shared_entity_with_medium_ratio_does_not_match(self) -> None:
         a = _sig("Acme Corp opens new factory in Northshire", entities=["Acme Corp"])
         b = _sig("Acme Corp recalls kitchen kettle in Southshire", entities=["Acme Corp"])
-        ratio = headline_ratio(a["headline"], b["headline"])
-        self.assertGreaterEqual(ratio, RATIO_THRESHOLD_TWO_ENTITIES)
-        self.assertLess(ratio, RATIO_THRESHOLD_ONE_ENTITY)
+        self.assertLess(headline_ratio(a["headline"], b["headline"]), RATIO_THRESHOLD_ONE_ENTITY)
         self.assertFalse(is_same_event(a, b))
 
     def test_same_company_counter_example_three_items_not_same_event(self) -> None:
