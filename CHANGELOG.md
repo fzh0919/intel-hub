@@ -4,6 +4,8 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-19
+
 ### Added
 
 - Story repetition control for morning and evening briefings (see [ADR 0006](./docs/adr/0006-story-identity-and-repetition.md)): each event appears at most once per issue across topics, the morning brief plans across all topics with memory of the previous day's issues and reports only new overnight developments, and continuing stories can be marked as one-line follow-ups or `major_turn` updates.
@@ -18,11 +20,19 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 - `pipeline.evening_stories_per_topic_min` default is now `0`: evening briefings no longer pad quiet topics to a per-topic minimum (upper limits are unchanged).
 - Morning brief candidates exclude entries already claimed by an evening digest; the evening candidate pool drops entries older than `evening_candidate_max_age_hours`.
 - Evening selection prompt now receives yesterday evening's stories (200-character facts plus entities), can mark `follow_up_of` and `major_turn`, and stale repeats are dropped deterministically before top-up. Ordinary follow-ups stay in the brief tier and are never upgraded.
-- In-issue deduplication merges stories that describe the same event within one issue.
+- In-issue deduplication merges stories that describe the same event within one issue. Deterministic matching is precision-first: same `storyline_key`, or at least one shared non-generic entity with headline similarity of at least `0.6`; medium overlaps are left to the LLM planner and selection calls.
+- If every morning topic writer fails with a transient error, the run raises and the scheduler retries (unchanged from `0.4.x`); partial writer failures degrade only the affected topic from the plan.
 
 ### Fixed
 
 - The evening selection prompt and dossier morning context now read the morning story body from `facts_text` (falling back to `brief`/`overview`), so the evening digest can see morning stories.
+
+### Upgrade
+
+- No manual migration: the two new `digest_stories` columns are added on start-up.
+- If your `config.yaml` sets `pipeline.evening_stories_per_topic_min: 1`, set it to `0` (or remove it) to drop per-topic padding.
+- Optional: add `pipeline.morning_max_total_stories` and `pipeline.evening_candidate_max_age_hours` to override the defaults (see `config.example.yaml`).
+- After a few days, review repetition with `docker compose exec intel-hub python scripts/repeat_stats.py --days 7`.
 
 ## [0.4.2] - 2026-12-16
 
