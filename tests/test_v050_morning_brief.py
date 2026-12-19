@@ -377,7 +377,8 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
             "↻ 跟进 [M7] 新事实。 · 前情 12-18 晚 E6",
         )
         html_line = format_follow_up_line(sample, html=True)
-        self.assertIn("<code>[M7]</code>", html_line)
+        self.assertIn("[M7]", html_line)
+        self.assertNotIn("<code>", html_line)
         self.assertIn("前情 12-18 晚 E6", html_line)
     async def test_writer_failures_degrade_topic_from_plan_without_old_candidates(self) -> None:
         by_topic = {

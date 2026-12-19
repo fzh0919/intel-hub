@@ -227,6 +227,7 @@ class Scheduler:
                 html_evening_images_enabled=self._cfg.html_evening_images_enabled,
                 html_evening_max_photos=self._cfg.html_evening_max_photos,
                 html_bilingual_enabled=self._cfg.html_bilingual_enabled, phase_deadline_mono=deadline,
+                candidate_max_age_hours=self._cfg.evening_candidate_max_age_hours,
                 fonts_dir=self._settings.INTEL_FONTS_DIR,
                 raw_repo=self._raw_repo,
             )
@@ -255,6 +256,7 @@ class Scheduler:
                 html_briefing_enabled=self._cfg.html_briefing_enabled,
                 html_embed_fonts=self._cfg.html_embed_fonts,
                 html_bilingual_enabled=self._cfg.html_bilingual_enabled, phase_deadline_mono=deadline,
+                max_total_stories=self._cfg.morning_max_total_stories,
                 fonts_dir=self._settings.INTEL_FONTS_DIR,
                 raw_repo=self._raw_repo,
             )
@@ -264,6 +266,12 @@ class Scheduler:
                     f"Morning brief {res.get('uk_date')} degraded topics: {', '.join(degraded)}",
                     severity="WARN",
                     alert_key=f"morning_degraded_{res.get('uk_date')}",
+                )
+            if res.get("planner_fallback") and self._ops is not None:
+                await self._ops.send(
+                    f"Morning brief {res.get('uk_date')} planner fallback: deterministic plan used",
+                    severity="WARN",
+                    alert_key=f"morning_plan_fallback_{res.get('uk_date')}",
                 )
             return await self._deliver_digest_result(res)
 

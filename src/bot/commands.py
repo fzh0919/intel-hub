@@ -250,6 +250,7 @@ class BotCommands:
             if edition == "am":
                 res = await run_morning_brief(**common, window_hours=self._pipeline_config.morning_window_hours,
                                               tavily_budget=self._pipeline_config.morning_tavily_budget,
+                                              max_total_stories=self._pipeline_config.morning_max_total_stories,
                                               exclude_source_ids=self._digest_excluded_source_ids)
             else:
                 res = await run_daily_digest(**common, tavily_budget=self._pipeline_config.evening_tavily_budget,
@@ -258,6 +259,7 @@ class BotCommands:
                                              min_per_topic=self._pipeline_config.evening_stories_per_topic_min,
                                              max_per_topic=self._pipeline_config.evening_stories_per_topic_max,
                                              max_total_stories=self._pipeline_config.evening_max_total_stories, brief_max_per_topic=self._pipeline_config.evening_brief_per_topic_max, deep_max_total=self._pipeline_config.evening_deep_max_total,
+                                             candidate_max_age_hours=self._pipeline_config.evening_candidate_max_age_hours,
                                              concurrency=self._pipeline_config.evening_concurrency,
                                              candidate_pool_per_topic=self._pipeline_config.evening_candidate_pool_per_topic, source_soft_cap=self._pipeline_config.evening_source_soft_cap,
                                              exclude_source_ids=self._digest_excluded_source_ids)
@@ -266,6 +268,12 @@ class BotCommands:
             raise
         if edition == "pm":
             await alert_brief_fallback(self._ops, res)
+        elif res.get("planner_fallback") and self._ops is not None:
+            await self._ops.send(
+                f"Morning brief {res.get('uk_date')} planner fallback: deterministic plan used",
+                severity="WARN",
+                alert_key=f"morning_plan_fallback_{res.get('uk_date')}",
+            )
         chunks = res.get("telegram_chunks") or []
         html_path = res.get("html_archive_path")
         if res.get("status") in {"synthesized", "synthesized_pending_send", "empty"} and (chunks or html_path):

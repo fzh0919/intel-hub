@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -15,7 +14,9 @@ from src.common.story_match import previous_issue_key
 from src.common.time_utils import now_utc_ms
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
 from src.pipeline.briefing_prompts import build_morning_topic_prompts
-from src.pipeline.briefing_html import build_funnel_stats, render_morning_issue
+from src.pipeline.briefing_html import (
+    build_funnel_stats, format_follow_up_line, format_prior_label, render_morning_issue,
+)
 from src.pipeline.digest_synthesizer import (
     TOPIC_LABELS, _normalize_run_key, _resume_existing_digest,
     format_html_link, safe_http_url, split_telegram_html,
@@ -27,7 +28,6 @@ from src.pipeline.story_enricher import verify_morning_headlines
 
 logger = logging.getLogger(__name__)
 _TRANSIENT_FAILURES = (QuotaExceededError, RateLimitCooldownError, TransientLLMError)
-_REF_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-(am|pm):(.+)$")
 _FOLLOW_UP_LIMIT_CHARS = 120
 _EMPTY_TOPIC_TEXT = "暂无隔夜新增"
 
@@ -60,44 +60,6 @@ def _attach_plan_meta(result: dict[str, Any], planner_fallback: bool, stats: dic
 def _by_active_topic(by_topic: dict[str, list[dict[str, Any]]] | None) -> dict[str, list[dict[str, Any]]]:
     data = by_topic or {}
     return {topic: list(data.get(topic) or []) for topic in ACTIVE_TOPICS}
-
-def _external_format_helper(name: str) -> Any | None:
-    try:
-        from src.pipeline import briefing_html
-    except ImportError as exc:
-        logger.debug("briefing_html unavailable for %s: %s", name, type(exc).__name__)
-        return None
-    helper = getattr(briefing_html, name, None)
-    return helper if callable(helper) else None
-
-def _local_format_prior_label(ref: str) -> str:
-    text = str(ref or "").strip()
-    match = _REF_RE.match(text)
-    if not match:
-        return text
-    _year, month, day, suffix, code = match.groups()
-    return f"{month}-{day} {'早' if suffix == 'am' else '晚'} {code}"
-
-def _local_format_follow_up_line(story: dict[str, Any], *, html: bool) -> str:
-    code = str(story.get("story_code") or "").strip()
-    increment = " ".join(str(story.get("facts_text") or story.get("brief") or "").split())
-    prior = _local_format_prior_label(str(story.get("follow_up_of") or ""))
-    if html:
-        return f"↻ 跟进 <code>[{_esc(code)}]</code> {_esc(increment)} · 前情 {_esc(prior)}"
-    return f"↻ 跟进 [{code}] {increment} · 前情 {prior}"
-
-def format_prior_label(ref: str) -> str:
-    """Render a memory ref like 2026-12-18-pm:E6 as 12-18 晚 E6 (shared contract)."""
-    helper = _external_format_helper("format_prior_label")
-    return str(helper(ref)) if helper is not None else _local_format_prior_label(ref)
-
-def format_follow_up_line(story: dict[str, Any], *, html: bool) -> str:
-    """Render one ordinary follow-up as a single line (shared contract with HTML layer)."""
-    helper = _external_format_helper("format_follow_up_line")
-    if helper is not None:
-        return str(helper(story, html=html))
-    return _local_format_follow_up_line(story, html=html)
-
 
 async def _hydrate_by_topic(
     intel_repo: Any, by_topic: dict[str, list[dict[str, Any]]]

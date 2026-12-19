@@ -255,6 +255,16 @@ async def _load_local_entries(
         logger.warning("get_entries_with_raw failed; using hydrated summaries: %s", type(exc).__name__)
     return hydrated
 
+def _log_repetition_stats(stats: dict[str, Any]) -> None:
+    logger.info(
+        "repetition run_key=%s planned=%d skipped=%d follow_up=%d major_turn=%d "
+        "stale_dropped=%d in_run_merged=%d planner_fallback=%s",
+        stats.get("run_key"), int(stats.get("planned") or 0), int(stats.get("skipped") or 0),
+        int(stats.get("follow_up") or 0), int(stats.get("major_turn") or 0),
+        int(stats.get("stale_dropped") or 0), int(stats.get("in_run_merged") or 0),
+        str(bool(stats.get("planner_fallback"))).lower())
+
+
 def _repetition_stats(
     run_key: str, items: list[EveningStoryPlanItem], stale_dropped: int, in_run_merged: int,
 ) -> dict[str, Any]:
@@ -417,6 +427,7 @@ async def run_daily_digest(
             ref_ms=ref_ms, digest_min_score=digest_min_score,
             digest_repo=digest_repo, markdown_archive=markdown_archive)
         empty["repetition_stats"] = _repetition_stats(run_key, [], 0, 0)
+        _log_repetition_stats(empty["repetition_stats"])
         return empty
     morning_stories = await story_repo.list_stories_for_run(f"{target_date}-am") if story_repo is not None else []
     yesterday_memory = await load_previous_pm_memory(story_repo, target_date)
@@ -427,6 +438,7 @@ async def run_daily_digest(
         deep_max_per_topic=deep_max_per_topic, brief_max_per_topic=brief_max_per_topic,
         deep_max_total=deep_max_total, exclude_ids=exclude_entry_ids,
         yesterday_memory=yesterday_memory, yesterday_cutoff_ms=yesterday_cutoff_ms, run_key=run_key)
+    _log_repetition_stats(repetition_stats)
     _safe_progress(on_progress)
     resolved_entries = await _load_local_entries(intel_repo, selected, entries_by_id)
     stories, enriched_by_code, enrichment_stats = await _produce_evening_stories(

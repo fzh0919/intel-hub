@@ -130,7 +130,7 @@ class FollowUpRenderTests(unittest.TestCase):
     def test_format_prior_label_pm_and_am(self) -> None:
         self.assertEqual(format_prior_label("2026-12-18-pm:E6"), "12-18 晚 E6")
         self.assertEqual(format_prior_label("2026-12-18-am:M7"), "12-18 早 M7")
-        self.assertEqual(format_prior_label("bad-ref"), "bad-ref")
+        self.assertEqual(format_prior_label("bad-ref"), "")
 
     def test_ordinary_follow_up_telegram_and_markdown_one_line(self) -> None:
         story = {

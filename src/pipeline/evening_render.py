@@ -9,7 +9,8 @@ from typing import Any
 
 from src.common.schemas import ACTIVE_TOPICS
 from src.pipeline.briefing_html import (
-    TOPIC_LABELS, format_html_link, safe_http_url, split_telegram_html,
+    TOPIC_LABELS, format_follow_up_line, format_html_link, format_prior_label,
+    safe_http_url, split_telegram_html,
 )
 
 logger = logging.getLogger(__name__)
@@ -17,48 +18,6 @@ logger = logging.getLogger(__name__)
 
 def _esc(value: Any) -> str:
     return html.escape(str(value or "").strip(), quote=True)
-
-
-def _fallback_prior_label(ref: str) -> str:
-    """Convert `<YYYY-MM-DD>-pm:E6` to `MM-DD 晚 E6` (fallback until briefing_html provides it)."""
-    text = str(ref or "").strip()
-    run_key, sep, code = text.partition(":")
-    if not sep:
-        return text
-    date_part, dash, suffix = run_key.rpartition("-")
-    tokens = date_part.split("-")
-    period = {"pm": "晚", "am": "早"}.get(suffix.strip().lower())
-    if not dash or len(tokens) != 3 or period is None:
-        return text
-    return f"{tokens[1]}-{tokens[2]} {period} {code.strip().upper()}"
-
-
-def format_prior_label(ref: str) -> str:
-    """Delegate to the shared briefing_html helper when present; else local equivalent."""
-    try:
-        from src.pipeline import briefing_html as helpers
-    except ImportError:
-        helpers = None
-    fn = getattr(helpers, "format_prior_label", None) if helpers is not None else None
-    return str(fn(ref)) if callable(fn) else _fallback_prior_label(ref)
-
-
-def format_follow_up_line(story: dict[str, Any], *, html: bool = False) -> str:
-    """Render the one-line follow-up `↻ 跟进 [E7] <increment> · 前情 12-18 晚 E6`."""
-    try:
-        from src.pipeline import briefing_html as helpers
-    except ImportError:
-        helpers = None
-    fn = getattr(helpers, "format_follow_up_line", None) if helpers is not None else None
-    if callable(fn):
-        return str(fn(story, html=html))
-    code = str(story.get("story_code") or "").strip()
-    increment = str(story.get("facts_text") or "").strip()
-    prior = format_prior_label(str(story.get("follow_up_of") or ""))
-    if html:
-        return (f"↻ 跟进 [{_esc(code)}] {_esc(increment)}"
-                f" · 前情 {_esc(prior)}")
-    return f"↻ 跟进 [{code}] {increment} · 前情 {prior}"
 
 
 def _is_follow_up(story: dict[str, Any]) -> bool:

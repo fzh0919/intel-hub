@@ -213,6 +213,7 @@ def _scheduler(
     web_search: Any,
     heartbeat_calls: list[Path],
     ops: Any = None,
+    config: PipelineConfig | None = None,
 ) -> Scheduler:
     def _heartbeat(path: Path) -> None:
         heartbeat_calls.append(path)
@@ -229,7 +230,7 @@ def _scheduler(
         telegram_client=tg,
         ops_notifier=ops,
         settings=_settings(tmp_path),
-        pipeline_config=PipelineConfig(),
+        pipeline_config=config or PipelineConfig(),
         story_repo=story_repo,
         web_search=web_search,
         now_ms_fn=lambda: MON_0715_MS,
@@ -281,6 +282,7 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(kwargs["web_search"], web_sentinel)
             self.assertEqual(kwargs["window_hours"], 16)
             self.assertEqual(kwargs["tavily_budget"], 6)
+            self.assertEqual(kwargs["max_total_stories"], 16)
             self.assertTrue(callable(kwargs["on_progress"]))
             before = len(heartbeats)
             kwargs["on_progress"]()
@@ -332,6 +334,8 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(evening_calls[0]["brief_max_per_topic"], 3)
             self.assertEqual(evening_calls[0]["deep_max_total"], 10)
             self.assertEqual(evening_calls[0]["source_soft_cap"], 4)
+            self.assertEqual(evening_calls[0]["candidate_max_age_hours"], 72)
+            self.assertEqual(evening_calls[0]["min_per_topic"], 0)
             self.assertTrue(callable(evening_calls[0]["on_progress"]))
             self.assertGreater(progress_writes[0][1], progress_writes[0][0])
             self.assertEqual(repo.digests["2026-12-07-pm"]["status"], "SENT")
@@ -462,6 +466,49 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
             warns = [row for row in ops.sent if row.get("severity") == "WARN"]
             self.assertTrue(any("finance" in row["message"] for row in warns))
 
+    async def test_morning_planner_fallback_alerts_and_passes_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = FakeDigestRepo()
+            heartbeats: list[Path] = []
+            ops = FakeOps()
+            morning_calls: list[dict[str, Any]] = []
+            config = PipelineConfig(morning_max_total_stories=12, evening_candidate_max_age_hours=48)
+
+            async def fake_morning(**kwargs: Any) -> dict[str, Any]:
+                morning_calls.append(kwargs)
+                key = f"{kwargs['uk_date']}-am"
+                repo.digests[key] = {"uk_date": key, "status": "SYNTHESIZED", "sent_chunks": 0}
+                return {
+                    "status": "synthesized", "uk_date": key, "telegram_chunks": ["<b>morning</b>"],
+                    "sent_chunks": 0, "planner_fallback": True,
+                }
+
+            async def fake_evening(**kwargs: Any) -> dict[str, Any]:
+                return {"status": "empty", "uk_date": f"{kwargs['uk_date']}-pm", "telegram_chunks": []}
+
+            async def fake_weekly(**kwargs: Any) -> dict[str, Any]:
+                _ = kwargs
+                return {"status": "empty", "week_key": "2026-W50", "telegram_chunks": []}
+
+            scheduler = _scheduler(
+                tmp_path, repo, tg=None, story_repo=object(), web_search=object(),
+                heartbeat_calls=heartbeats, ops=ops, config=config,
+            )
+            with (
+                patch("src.scheduler.run_morning_brief", fake_morning),
+                patch("src.scheduler.run_daily_digest", fake_evening),
+                patch("src.scheduler.run_weekly_meta", fake_weekly),
+            ):
+                await scheduler.run_tick(now_ms=MON_0715_MS)
+
+            self.assertEqual(morning_calls[0]["max_total_stories"], 12)
+            fallback_alerts = [
+                row for row in ops.sent if row.get("alert_key") == "morning_plan_fallback_2026-12-07-am"
+            ]
+            self.assertEqual(len(fallback_alerts), 1)
+            self.assertEqual(fallback_alerts[0]["severity"], "WARN")
+
     async def test_synthesis_phase_timeout_and_keepalive(self) -> None:
         self.assertEqual(_SYNTHESIS_PHASE_TIMEOUT_SEC, 900.0)
         with tempfile.TemporaryDirectory() as tmp:
@@ -492,6 +539,7 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
         query_service: Any | None = None,
         pipeline_config: PipelineConfig | None = None,
         story_repo: Any = None,
+        ops: Any = None,
     ) -> BotCommands:
         return BotCommands(
             collector_manager=collector or FakeCollectorManager(),
@@ -505,6 +553,7 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
             db=FakeDb(),
             story_repo=story_repo,
             pipeline_config=pipeline_config,
+            ops_notifier=ops,
         )
 
     async def test_digest_run_am_and_pm_dispatch_morning_and_evening(self) -> None:
@@ -554,6 +603,44 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(evening_calls[0]["deep_max_total"], 9)
         self.assertEqual(evening_calls[0]["source_soft_cap"], 2)
         self.assertEqual(evening_calls[0]["concurrency"], 2)
+        self.assertEqual(morning_calls[0]["max_total_stories"], 16)
+        self.assertEqual(evening_calls[0]["candidate_max_age_hours"], 72)
+        self.assertEqual(evening_calls[0]["min_per_topic"], 2)
+
+    async def test_digest_run_am_planner_fallback_sends_warn_and_config(self) -> None:
+        repo = FakeDigestRepo()
+        ops = FakeOps()
+        config = PipelineConfig(morning_max_total_stories=13, evening_candidate_max_age_hours=48)
+        commands = self._commands(repo, pipeline_config=config, ops=ops)
+        morning_calls: list[dict[str, Any]] = []
+        evening_calls: list[dict[str, Any]] = []
+
+        async def fake_morning(**kwargs: Any) -> dict[str, Any]:
+            morning_calls.append(kwargs)
+            return {
+                "status": "empty", "uk_date": f"{kwargs['uk_date']}-am",
+                "telegram_chunks": ["<b>AM</b>"], "planner_fallback": True,
+            }
+
+        async def fake_evening(**kwargs: Any) -> dict[str, Any]:
+            evening_calls.append(kwargs)
+            return {"status": "empty", "uk_date": f"{kwargs['uk_date']}-pm", "telegram_chunks": ["<b>PM</b>"]}
+
+        with (
+            patch("src.bot.commands.run_morning_brief", fake_morning),
+            patch("src.bot.commands.run_daily_digest", fake_evening),
+        ):
+            await commands.dispatch("/digest run am")
+            await commands.dispatch("/digest run pm")
+
+        self.assertEqual(morning_calls[0]["max_total_stories"], 13)
+        self.assertEqual(evening_calls[0]["candidate_max_age_hours"], 48)
+        fallback_alerts = [
+            row for row in ops.sent
+            if str(row.get("alert_key") or "").startswith("morning_plan_fallback_")
+        ]
+        self.assertEqual(len(fallback_alerts), 1)
+        self.assertEqual(fallback_alerts[0]["severity"], "WARN")
 
     async def test_digest_am_and_pm_render_only_their_edition(self) -> None:
         repo = FakeDigestRepo(
