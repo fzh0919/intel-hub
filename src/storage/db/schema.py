@@ -193,6 +193,8 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         visual_blocks_json TEXT,
         tier TEXT NOT NULL DEFAULT 'deep',
         upgraded_from_morning INTEGER NOT NULL DEFAULT 0,
+        follow_up_of TEXT NOT NULL DEFAULT '',
+        major_turn INTEGER NOT NULL DEFAULT 0,
         created_at_ms INTEGER NOT NULL,
         UNIQUE(run_key, story_code)
     );
@@ -272,6 +274,8 @@ _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("enrichment_stats_json", "TEXT"),
         ("visual_blocks_json", "TEXT"),
         ("tier", "TEXT NOT NULL DEFAULT 'deep'"),
+        ("follow_up_of", "TEXT NOT NULL DEFAULT ''"),
+        ("major_turn", "INTEGER NOT NULL DEFAULT 0"),
     ),
 }
 

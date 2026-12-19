@@ -7,6 +7,7 @@ import sqlite3
 from typing import Any
 
 from src.common.schemas import IntelExtractionResult, NormalizedEntity
+from src.common.time_utils import now_utc_ms
 from src.storage.db._fts_query import (
     _CJK_STOP_RE,
     _append_like_clauses,
@@ -379,15 +380,30 @@ class IntelRepo:
         return f" AND r.source_id NOT IN ({','.join('?' for _ in excluded)})", excluded
 
     async def fetch_unassigned_for_digest(
-        self, min_score: int, limit_per_topic: int = 25, exclude_source_ids: tuple[str, ...] = ()
+        self,
+        min_score: int,
+        limit_per_topic: int = 25,
+        exclude_source_ids: tuple[str, ...] = (),
+        *,
+        max_age_ms: int | None = None,
+        now_ms: int | None = None,
     ) -> dict[str, list[dict]]:
         """Return unassigned intel_entries (digest_id IS NULL) grouped by topic.
 
         ``exclude_source_ids`` keeps signal-only sources (research blogs, repo trends) out of
         the brief candidate pool while they stay searchable via /ask and the weekly review.
+        ``max_age_ms`` drops entries older than that relative to ``now_ms`` (default: now).
         """
         source_clause, excluded = self._exclude_sources_clause(exclude_source_ids)
-        params: list[Any] = [min_score, *excluded, max(1, int(limit_per_topic))]
+        age_clause = ""
+        age_params: list[Any] = []
+        if max_age_ms is not None:
+            if int(max_age_ms) < 0:
+                raise ValueError("max_age_ms must be >= 0")
+            ref_ms = int(now_ms) if now_ms is not None else now_utc_ms()
+            age_clause = " AND e.published_at_ms >= ?"
+            age_params.append(ref_ms - int(max_age_ms))
+        params: list[Any] = [min_score, *excluded, *age_params, max(1, int(limit_per_topic))]
         async with self.db.read_conn() as conn:
             rows = conn.execute(
                 f"""
@@ -399,7 +415,7 @@ class IntelRepo:
                            ) AS rn
                     FROM intel_entries e
                     JOIN raw_items r ON r.id = e.raw_item_id
-                    WHERE e.digest_id IS NULL AND e.importance_score >= ?{source_clause}
+                    WHERE e.digest_id IS NULL AND e.importance_score >= ?{source_clause}{age_clause}
                 )
                 WHERE rn <= ?
                 ORDER BY importance_score DESC, published_at_ms DESC
@@ -426,9 +442,11 @@ class IntelRepo:
         min_score: int = 6,
         limit_per_topic: int = 12,
         exclude_source_ids: tuple[str, ...] = (),
+        exclude_claimed: bool = False,
     ) -> dict[str, list[dict]]:
-        """Return recent high-signal entries per topic regardless of digest_id (Morning Brief)."""
+        """Return recent high-signal entries per topic; optionally only unclaimed rows."""
         source_clause, excluded = self._exclude_sources_clause(exclude_source_ids)
+        claimed_clause = " AND e.digest_id IS NULL" if exclude_claimed else ""
         params: list[Any] = [int(since_ms), int(min_score), *excluded, max(1, int(limit_per_topic))]
         async with self.db.read_conn() as conn:
             rows = conn.execute(
@@ -441,7 +459,7 @@ class IntelRepo:
                            ) AS rn
                     FROM intel_entries e
                     JOIN raw_items r ON r.id = e.raw_item_id
-                    WHERE e.published_at_ms >= ? AND e.importance_score >= ?{source_clause}
+                    WHERE e.published_at_ms >= ? AND e.importance_score >= ?{source_clause}{claimed_clause}
                 )
                 WHERE rn <= ?
                 ORDER BY importance_score DESC, published_at_ms DESC

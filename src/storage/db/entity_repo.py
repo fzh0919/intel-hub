@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from src.common.time_utils import now_utc_ms
@@ -14,6 +15,37 @@ class EntityRepo:
 
     def __init__(self, db: IntelDatabase) -> None:
         self.db = db
+
+    async def list_entities_for_entries(
+        self, entry_ids: Sequence[int]
+    ) -> dict[int, list[dict[str, Any]]]:
+        """Batch-read item_entities rows for entry ids, ordered by confidence descending."""
+        ordered = list(dict.fromkeys(int(eid) for eid in entry_ids))
+        result: dict[int, list[dict[str, Any]]] = {eid: [] for eid in ordered}
+        if not ordered:
+            return result
+        placeholders = ",".join("?" for _ in ordered)
+        async with self.db.read_conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT intel_entry_id, entity_type, canonical_id, display_name, sentiment, confidence
+                FROM item_entities
+                WHERE intel_entry_id IN ({placeholders})
+                ORDER BY confidence DESC, canonical_id ASC
+                """,
+                ordered,
+            ).fetchall()
+        for row in rows:
+            result[int(row["intel_entry_id"])].append(
+                {
+                    "entity_type": row["entity_type"],
+                    "canonical_id": row["canonical_id"],
+                    "display_name": row["display_name"],
+                    "sentiment": row["sentiment"],
+                    "confidence": float(row["confidence"]),
+                }
+            )
+        return result
 
     async def get_entity_timeline(
         self,

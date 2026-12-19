@@ -10,6 +10,7 @@ pipeline:
   morning_brief_hour_uk: 7
   morning_brief_minute_uk: 15
   morning_window_hours: 16
+  morning_max_total_stories: 16
   daily_digest_hour_uk: 20
   daily_digest_minute_uk: 0
   weekly_review_weekday_uk: 6  # Sunday (0=Mon .. 6=Sun)
@@ -38,11 +39,12 @@ pipeline:
   qa_web_mode: "always"  # always | auto | off (needs TAVILY_API_KEYS)
   morning_tavily_budget: 6
   evening_tavily_budget: 44
-  evening_stories_per_topic_min: 1
+  evening_stories_per_topic_min: 0
   evening_stories_per_topic_max: 3
   evening_deep_max_total: 10
   evening_brief_per_topic_max: 3
   evening_max_total_stories: 20
+  evening_candidate_max_age_hours: 72
   evening_source_soft_cap: 4
   evening_candidate_pool_per_topic: 40
   evening_concurrency: 3

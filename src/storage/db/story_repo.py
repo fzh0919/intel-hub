@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections import Counter
+from collections.abc import Sequence
 from typing import Any
 
 from src.common.schemas import TOPIC_FALLBACK
 from src.common.time_utils import now_utc_ms
 from src.storage.db.core import IntelDatabase
+from src.storage.db.entity_repo import EntityRepo
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +89,8 @@ def _hydrate(row: sqlite3.Row) -> dict[str, Any]:
     data["fact_query"] = _text(row["fact_query"])
     data["community_query"] = _text(row["community_query"])
     data["expert_query"] = _text(row["expert_query"])
+    data["follow_up_of"] = _text(row["follow_up_of"]) if "follow_up_of" in row.keys() else ""
+    data["major_turn"] = bool(row["major_turn"]) if "major_turn" in row.keys() else False
     return data
 
 
@@ -121,8 +126,8 @@ class StoryRepo:
                         headline, facts_text, perspectives_text, community_text,
                         fact_query, community_query, expert_query, enrichment_stats_json,
                         entry_ids_json, web_sources_json, visual_blocks_json, tier,
-                        upgraded_from_morning, created_at_ms
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        upgraded_from_morning, follow_up_of, major_turn, created_at_ms
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         run_key,
@@ -144,6 +149,8 @@ class StoryRepo:
                         _visual_blocks_json(story.get("visual_blocks")),
                         _tier(story.get("tier")),
                         int(bool(story.get("upgraded_from_morning"))),
+                        str(story.get("follow_up_of") or "")[:60],
+                        int(bool(story.get("major_turn"))),
                         now_ms,
                     ),
                 )
@@ -178,6 +185,78 @@ class StoryRepo:
                 (run_key,),
             ).fetchall()
         return [_hydrate(row) for row in rows]
+
+    async def get_story_by_ref(self, ref: str) -> dict[str, Any] | None:
+        """Fetch a hydrated story by its `<run_key>:<story_code>` reference."""
+        run_key, sep, code = ref.strip().partition(":")
+        cleaned = code.strip().upper()
+        if not sep or not run_key.strip() or not cleaned:
+            return None
+        async with self.db.read_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM digest_stories WHERE run_key = ? AND UPPER(story_code) = ? LIMIT 1",
+                (run_key.strip(), cleaned),
+            ).fetchone()
+        return _hydrate(row) if row else None
+
+    async def build_reported_memory(
+        self,
+        run_keys: Sequence[str],
+        entity_repo: EntityRepo | None = None,
+        *,
+        facts_chars: int = 200,
+        top_entities: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Build the reported-story memory for given run keys (refs, 200-char facts, top entities)."""
+        entities_reader = entity_repo if entity_repo is not None else EntityRepo(self.db)
+        memory: list[dict[str, Any]] = []
+        for run_key in run_keys:
+            stories = await self.list_stories_for_run(run_key)
+            if not stories:
+                continue
+            all_entry_ids = [eid for story in stories for eid in story["entry_ids"]]
+            entity_map = await entities_reader.list_entities_for_entries(all_entry_ids)
+            for story in stories:
+                entities = self._top_story_entities(story["entry_ids"], entity_map, top_entities)
+                memory.append(
+                    {
+                        "ref": f"{run_key}:{story['story_code']}",
+                        "run_key": run_key,
+                        "story_code": story["story_code"],
+                        "topic": story["topic"],
+                        "headline": story["headline"],
+                        "facts_text": _text(story.get("facts_text"))[: max(0, int(facts_chars))],
+                        "storyline_key": story.get("storyline_key") or "",
+                        "entities": entities,
+                        "entry_ids": list(story.get("entry_ids") or []),
+                        "tier": story.get("tier") or "deep",
+                        "follow_up_of": story.get("follow_up_of") or "",
+                        "major_turn": bool(story.get("major_turn")),
+                        "created_at_ms": int(story.get("created_at_ms") or 0),
+                    }
+                )
+        return memory
+
+    @staticmethod
+    def _top_story_entities(
+        entry_ids: Sequence[int],
+        entity_map: dict[int, list[dict[str, Any]]],
+        top_n: int,
+    ) -> list[str]:
+        counts: Counter[str] = Counter()
+        display: dict[str, str] = {}
+        for entry_id in entry_ids:
+            seen_in_entry: set[str] = set()
+            for entity in entity_map.get(int(entry_id), []):
+                name = str(entity.get("display_name") or entity.get("canonical_id") or "").strip()
+                key = name.lower()
+                if not key or key in seen_in_entry:
+                    continue
+                seen_in_entry.add(key)
+                counts[key] += 1
+                display.setdefault(key, name)
+        ranked = sorted(counts, key=lambda key: (-counts[key], key))
+        return [display[key] for key in ranked[: max(0, int(top_n))]]
 
     async def list_recent_stories(
         self,

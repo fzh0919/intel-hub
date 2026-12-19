@@ -38,6 +38,7 @@ StageName = Literal[
     "extract_reduce",
     "extract",
     "morning_brief",
+    "morning_plan",
     "digest_select",
     "digest_dossier",
     "digest_brief",
@@ -154,6 +155,55 @@ class MorningItem(BaseModel):
     brief: str = Field(..., min_length=1, max_length=1500)
     entry_ids: list[int] = Field(default_factory=list, max_length=10)
     storyline_key: str = Field(default="", max_length=80)
+    follow_up_of: str = Field(default="", max_length=60)
+    major_turn: bool = False
+
+    @field_validator("follow_up_of", mode="before")
+    @classmethod
+    def _truncate_follow_up_of(cls, value: Any) -> Any:
+        return value[:60] if isinstance(value, str) else value
+
+
+class MorningPlanItem(BaseModel):
+    """One story assigned by the cross-topic morning planner."""
+
+    topic: TopicType
+    entry_ids: list[int] = Field(default_factory=list, max_length=10)
+    headline_hint: str = Field(..., min_length=1, max_length=160)
+    storyline_key: str = Field(default="", max_length=80)
+    follow_up_of: str = Field(default="", max_length=60)
+    major_turn: bool = False
+
+    @field_validator("headline_hint", mode="before")
+    @classmethod
+    def _truncate_headline_hint(cls, value: Any) -> Any:
+        return value[:160] if isinstance(value, str) else value
+
+    @field_validator("storyline_key", mode="before")
+    @classmethod
+    def _truncate_storyline_key(cls, value: Any) -> Any:
+        return value[:80] if isinstance(value, str) else value
+
+    @field_validator("follow_up_of", mode="before")
+    @classmethod
+    def _truncate_follow_up_of(cls, value: Any) -> Any:
+        return value[:60] if isinstance(value, str) else value
+
+    @field_validator("entry_ids", mode="before")
+    @classmethod
+    def _truncate_entry_ids(cls, value: Any) -> Any:
+        return list(value)[:10] if isinstance(value, (list, tuple, range)) else value
+
+
+class MorningPlan(BaseModel):
+    """Cross-topic morning briefing plan (truncated to 30 stories, not rejected)."""
+
+    stories: list[MorningPlanItem] = Field(default_factory=list, max_length=30)
+
+    @field_validator("stories", mode="before")
+    @classmethod
+    def _truncate_stories(cls, value: Any) -> Any:
+        return list(value)[:30] if isinstance(value, (list, tuple)) else value
 
 
 class MorningSectionSummary(BaseModel):
@@ -183,6 +233,8 @@ class EveningStoryPlanItem(BaseModel):
     community_query: str = Field(default="", max_length=240)
     expert_query: str = Field(default="", max_length=240)
     tier: Literal["deep", "brief"] = "deep"
+    follow_up_of: str = Field(default="", max_length=60)
+    major_turn: bool = False
     rule_only: bool = Field(default=False, exclude=True)  # set by code (selection fallback), never by the LLM
 
     @field_validator("headline_hint", mode="before")
@@ -194,6 +246,11 @@ class EveningStoryPlanItem(BaseModel):
     @classmethod
     def _truncate_storyline_key(cls, value: Any) -> Any:
         return value[:80] if isinstance(value, str) else value
+
+    @field_validator("follow_up_of", mode="before")
+    @classmethod
+    def _truncate_follow_up_of(cls, value: Any) -> Any:
+        return value[:60] if isinstance(value, str) else value
 
     @field_validator("fact_query", "community_query", "expert_query", mode="before")
     @classmethod

@@ -15,6 +15,7 @@ _GENERAL_STAGES = frozenset({"triage", "extract_map", "extract_reduce", "extract
 _RESERVED_STAGES = frozenset(
     {
         "morning_brief",
+        "morning_plan",
         "digest_select",
         "digest_dossier",
         "digest_brief",
