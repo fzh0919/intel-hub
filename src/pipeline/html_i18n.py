@@ -24,6 +24,7 @@ LANG_ICON_SVG = (
     '<path d="M1.5 8h13"/></svg>'
 )
 _MONTHS_EN = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_PRIOR_REF_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-(am|pm):([EMem]\d+)$")
 _FALLBACK_NOTE = ('<p class="lang-en lang-fallback-note">Translation unavailable for this story. '
                   'Switch to Chinese to read the original, or open the source links below.</p>')
 _SOURCE_NAMES_EN = {"财新": "Caixin", "来源": "Source"}
@@ -39,6 +40,20 @@ def bi_span(zh: Any, en: Any) -> str:
 
 def bi_text(zh: Any, en: Any, bilingual: bool) -> str:
     return bi_span(zh, en) if bilingual else html.escape(str(zh), quote=True)
+
+
+def format_prior_labels(ref: str) -> tuple[str, str]:
+    """Return ``(zh, en)`` labels like ``("12-18 晚 E6", "12-18 pm E6")``; invalid -> ``("", "")``."""
+    match = _PRIOR_REF_RE.fullmatch(str(ref or "").strip())
+    if not match:
+        return "", ""
+    year, month, day, edition, code = match.groups()
+    try:
+        date(int(year), int(month), int(day))
+    except ValueError:
+        return "", ""
+    zh, en = ("早", "am") if edition == "am" else ("晚", "pm")
+    return f"{month}-{day} {zh} {code.upper()}", f"{month}-{day} {en} {code.upper()}"
 
 
 def format_en_masthead_date(uk_date: str, edition: str) -> str:

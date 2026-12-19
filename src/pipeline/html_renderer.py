@@ -15,7 +15,9 @@ from src.pipeline.html_blocks import (
     _as_int, _esc, _get, _render_figures, _render_positions, _render_primary,
     safe_http_url, source_label_from_url,
 )
-from src.pipeline.html_i18n import TOPIC_LABELS_EN, Loc, format_en_masthead_date, section_count_en
+from src.pipeline.html_i18n import (
+    TOPIC_LABELS_EN, Loc, format_en_masthead_date, format_prior_labels, section_count_en,
+)
 from src.pipeline.html_styles import EDITORIAL_CSS, EDITORIAL_JS
 
 logger = logging.getLogger(__name__)
@@ -74,6 +76,23 @@ def _blocks(story: dict[str, Any]) -> dict[str, Any]:
         logger.warning("Dropped visual blocks for story: %s", type(exc).__name__)
         return {}
     return data if isinstance(data, dict) else {}
+
+def _follow_up_ref(story: dict[str, Any]) -> str:
+    return str(story.get("follow_up_of") or "").strip()
+
+def _is_ordinary_follow_up(story: dict[str, Any]) -> bool:
+    return bool(_follow_up_ref(story)) and not bool(story.get("major_turn"))
+
+def _sort_follow_ups(rows: Any) -> list[dict[str, Any]]:
+    items = [row for row in rows or [] if isinstance(row, dict)]
+    return sorted(items, key=_is_ordinary_follow_up)
+
+def _follow_up_increment(story: dict[str, Any]) -> str:
+    for key in ("brief", "facts_text", "headline"):
+        text = str(story.get(key) or "").strip()
+        if text:
+            return text
+    return ""
 
 def _code_parts(code: Any, index: int, edition: str) -> tuple[str, str]:
     """Return ``(display "E01", ask "E1")`` for a story code."""
@@ -164,14 +183,23 @@ def _footer(story: dict[str, Any], entries_by_id: dict[int, dict[str, Any]], ask
     return (f'<footer class="story-foot"><div class="foot-meta">{meta}</div>'
             f'<button type="button" class="ask-inline" data-cmd="/ask {ask}">/ask {ask}</button></footer>')
 
-def _kicker(loc: Loc, display: str, ask: str, topic: str, upgraded: bool = False, is_brief: bool = False) -> str:
+def _kicker(loc: Loc, display: str, ask: str, topic: str, upgraded: bool = False, is_brief: bool = False,
+            major_turn: bool = False, prior_ref: str = "") -> str:
     flag = f'<span class="kicker-flag">{loc.ui("· 早报追踪", "· Morning Follow-up")}</span>' if upgraded else ""
     brief_flag = f'<span class="kicker-brief">{loc.ui("简讯", "Brief")}</span>' if is_brief else ""
+    major_flag = ""
+    if major_turn:
+        prior_zh, prior_en = format_prior_labels(prior_ref)
+        prior_html = (f'<span class="kicker-prior">{loc.ui(f"前情 {prior_zh}", f"Prior {prior_en}")}</span>'
+                      if prior_zh else "")
+        major_flag = (f'<span class="kicker-flag kicker-major">'
+                      f'{loc.ui("跟进 · 重大进展", "Follow-up · Major development")}</span>{prior_html}')
     if loc.failed(ask):
-        flag, brief_flag = loc.story_body(ask, flag), loc.story_body(ask, brief_flag)
+        flag, brief_flag, major_flag = (
+            loc.story_body(ask, part) for part in (flag, brief_flag, major_flag))
     return (f'<div class="kicker"><button type="button" class="code-tap" data-cmd="/ask {ask}"'
             f'{loc.attr("title", f"点击复制 /ask {ask}", f"Copy /ask {ask}")}>{display}</button>'
-            f'<span class="kicker-topic">{_topic_label(loc, topic)}</span>{brief_flag}{flag}</div>'
+            f'<span class="kicker-topic">{_topic_label(loc, topic)}</span>{brief_flag}{flag}{major_flag}</div>'
             f'{loc.fallback_note(ask)}')
 
 def _topic_label(loc: Loc, topic: str) -> str:
@@ -189,6 +217,22 @@ def _render_story_photo(photo: Any, loc: Loc = _ZH_ONLY, ask: str = "") -> str:
             f'decoding="async"{loc.alt(ask, photo.get("alt") or photo.get("caption"))}>'
             f'{loc.figcaption(ask, photo.get("caption"), photo.get("credit"))}</figure>')
 
+def _render_follow_up_line(story: dict[str, Any], ask: str, key: str,
+                           entries_by_id: dict[int, dict[str, Any]], loc: Loc) -> str:
+    """One-line ordinary follow-up: increment only, then the prior story reference."""
+    prior_zh, prior_en = format_prior_labels(_follow_up_ref(story))
+    prior_html = (f'<span class="follow-up-prior"> · {loc.ui(f"前情 {prior_zh}", f"Prior {prior_en}")}</span>'
+                  if prior_zh else "")
+    line = (f'<div class="kicker follow-up-line"><span class="kicker-flag">'
+            f'{loc.ui("↻ 跟进", "↻ Follow-up")}</span> '
+            f'<button type="button" class="code-tap" data-cmd="/ask {ask}"'
+            f'{loc.attr("title", f"点击复制 /ask {ask}", f"Copy /ask {ask}")}>[{_esc(ask)}]</button> '
+            f'<span class="follow-up-inc">{loc.field(ask, key, _follow_up_increment(story))}</span>'
+            f'{prior_html}</div>')
+    return "".join(part for part in (
+        f'<article class="story follow-up-story" id="story-{ask}">',
+        line, _footer(story, entries_by_id, ask, loc), "</article>") if part)
+
 def _render_brief_evening_story(story: dict[str, Any], entries_by_id: dict[int, dict[str, Any]],
                                 index: int, loc: Loc) -> str:
     display, ask = _code_parts(story.get("story_code"), index, "evening")
@@ -196,7 +240,8 @@ def _render_brief_evening_story(story: dict[str, Any], entries_by_id: dict[int, 
             + loc.prose(ask, "facts_text", story.get("facts_text"), lambda text, _: _paragraph_html(text)))
     parts = [
         f'<article class="story brief-story" id="story-{ask}">',
-        _kicker(loc, display, ask, _topic_of(story), bool(story.get("upgraded_from_morning")), is_brief=True),
+        _kicker(loc, display, ask, _topic_of(story), bool(story.get("upgraded_from_morning")), is_brief=True,
+                major_turn=bool(story.get("major_turn")), prior_ref=_follow_up_ref(story)),
         loc.story_body(ask, body),
         _footer(story, entries_by_id, ask, loc),
         "</article>",
@@ -205,6 +250,9 @@ def _render_brief_evening_story(story: dict[str, Any], entries_by_id: dict[int, 
 
 def _render_evening_story(story: dict[str, Any], entries_by_id: dict[int, dict[str, Any]], index: int,
                           photo: dict[str, Any] | None, loc: Loc) -> str:
+    if _is_ordinary_follow_up(story):
+        return _render_follow_up_line(story, _code_parts(story.get("story_code"), index, "evening")[1],
+                                      "facts_text", entries_by_id, loc)
     if str(story.get("tier") or "deep") == "brief":
         return _render_brief_evening_story(story, entries_by_id, index, loc)
     display, ask = _code_parts(story.get("story_code"), index, "evening")
@@ -228,7 +276,8 @@ def _render_evening_story(story: dict[str, Any], entries_by_id: dict[int, dict[s
     ]
     parts = [
         f'<article class="story" id="story-{ask}">',
-        _kicker(loc, display, ask, _topic_of(story), bool(story.get("upgraded_from_morning"))),
+        _kicker(loc, display, ask, _topic_of(story), bool(story.get("upgraded_from_morning")),
+                major_turn=bool(story.get("major_turn")), prior_ref=_follow_up_ref(story)),
         loc.story_body(ask, "".join(body)),
         _footer(story, entries_by_id, ask, loc),
         "</article>",
@@ -238,11 +287,14 @@ def _render_evening_story(story: dict[str, Any], entries_by_id: dict[int, dict[s
 def _render_morning_story(item: dict[str, Any], topic: str,
                           entries_by_id: dict[int, dict[str, Any]], index: int, loc: Loc) -> str:
     display, ask = _code_parts(item.get("story_code"), index, "morning")
+    if _is_ordinary_follow_up(item):
+        return _render_follow_up_line(item, ask, "brief", entries_by_id, loc)
     body = (f'<h3>{loc.field(ask, "headline", item.get("headline"))}</h3>'
             + loc.prose(ask, "brief", item.get("brief"), lambda text, _: _paragraph_html(text)))
     return "".join(part for part in (
         f'<article class="story morning-story" id="story-{ask}">',
-        _kicker(loc, display, ask, topic),
+        _kicker(loc, display, ask, topic, major_turn=bool(item.get("major_turn")),
+                prior_ref=_follow_up_ref(item)),
         loc.story_body(ask, body),
         _footer(item, entries_by_id, ask, loc),
         "</article>") if part)
@@ -262,6 +314,7 @@ def _group(stories: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
 def _highlights_html(stories: list[dict[str, Any]], entries_by_id: dict[int, dict[str, Any]],
                      edition: str, loc: Loc) -> str:
     pool = [s for s in stories if isinstance(s, dict)
+            and not _is_ordinary_follow_up(s)
             and not (edition == "evening" and str(s.get("tier") or "deep") == "brief")]
     picked = _ranked_highlights(pool, entries_by_id)
     if not picked:
@@ -350,17 +403,18 @@ def render_morning_html(*, run_key: str, target_date: str, sections: list[dict[s
         if not isinstance(section, dict):
             continue
         topic = _topic_of(section)
-        items = [item for item in section.get("items") or [] if isinstance(item, dict)]
-        if not items:
-            continue
+        items = _sort_follow_ups(section.get("items"))
         rendered = []
         for item in items:
             index += 1
             rendered.append(_render_morning_story(item, topic, entries, index, loc))
+        if not rendered:
+            rendered.append(f'<p class="empty-topic">{loc.ui("暂无隔夜新增", "No new overnight updates")}</p>')
         grouped.append((topic, items, str(section.get("overview") or ""), rendered))
     flat = [story for story in (stories or []) if isinstance(story, dict)]
     if not grouped and flat:
         for topic, rows in _group(flat).items():
+            rows = _sort_follow_ups(rows)
             if not rows:
                 continue
             rendered = []
@@ -370,9 +424,10 @@ def render_morning_html(*, run_key: str, target_date: str, sections: list[dict[s
             grouped.append((topic, rows, "", rendered))
     highlight_rows = flat or [dict(item, topic=topic) for topic, items, _, _ in grouped for item in items]
     counts = [(topic, len(items)) for topic, items, _, _ in grouped]
-    nav_groups = [(topic, rows) for topic, rows, _, _ in grouped]
-    main = "".join(_section_block(loc, topic, rendered, loc.ui(f"{len(rendered)} 条", section_count_en(len(rendered))))
-                   for topic, _, _, rendered in grouped)
+    nav_groups = [(topic, rows) for topic, rows, _, _ in grouped if rows]
+    main = "".join(_section_block(loc, topic, rendered,
+                                  loc.ui(f"{len(items)} 条", section_count_en(len(items))))
+                   for topic, items, _, rendered in grouped)
     total = sum(count for _, count in counts)
     sub_parts = "<span>07:15 UK</span>"
     return _document(
@@ -390,7 +445,7 @@ def render_evening_html(*, run_key: str, target_date: str, stories: list[dict[st
     entries, loc = entries_by_id or {}, Loc(translations_by_code, photo_captions_en)
     photos = photos_by_code or {}
     flat = [story for story in (stories or []) if isinstance(story, dict)]
-    grouped = [(topic, rows) for topic, rows in _group(flat).items() if rows]
+    grouped = [(topic, _sort_follow_ups(rows)) for topic, rows in _group(flat).items() if rows]
     sections, total, index = [], 0, 1
     for topic, rows in grouped:
         rendered = []
@@ -466,6 +521,8 @@ def render_concise_telegram_chunks(*, edition: str, target_date: str, stories: l
     for topic in TOPIC_ORDER:
         rows = grouped.get(topic) or []
         if not rows:
+            if edition == "morning":
+                blocks.append(f"<b>【{_esc(TOPIC_LABELS[topic])}】</b>\n暂无隔夜新增")
             continue
         lines = [f"<b>【{_esc(TOPIC_LABELS[topic])}】</b>"]
         asks = [_code_parts(s.get("story_code"), i, edition)[1] for i, s in enumerate(rows, start=1)]

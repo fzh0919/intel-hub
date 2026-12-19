@@ -10,11 +10,13 @@ from __future__ import annotations
 import html
 import logging
 import re
+from html import escape as _html_escape
 from pathlib import Path
 from typing import Any
 
 from src.pipeline.font_subsetter import build_embedded_font_css
 from src.pipeline.html_blocks import safe_http_url
+from src.pipeline.html_i18n import format_prior_labels
 from src.pipeline.html_renderer import (
     format_cn_masthead_date,
     render_concise_telegram_chunks,
@@ -26,10 +28,38 @@ from src.pipeline.html_translator import translate_evening_stories, translate_mo
 logger = logging.getLogger(__name__)
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_UI_SUBSET_TEXT = "跟进 重大进展 前情 暂无隔夜新增 早 晚 ↻"
 TOPIC_LABELS: dict[str, str] = {
     "headlines": "全球头条", "politics": "美英欧中政治",
     "finance": "金融与宏观", "tech_ai": "AI 与互联网",
 }
+
+
+def format_prior_label(ref: str) -> str:
+    """``2026-12-18-pm:E6`` -> ``12-18 晚 E6``; empty or invalid input -> ``""``."""
+    return format_prior_labels(ref)[0]
+
+
+def _follow_up_increment(story: dict[str, Any]) -> str:
+    for key in ("brief", "facts_text", "headline"):
+        text = str(story.get(key) or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def format_follow_up_line(story: dict[str, Any], *, html: bool) -> str:
+    """One-line follow-up: ``↻ 跟进 [M7] <increment> · 前情 12-18 晚 E6``."""
+    data = story if isinstance(story, dict) else {}
+    code = str(data.get("story_code") or "").strip().upper()
+    increment = _follow_up_increment(data)
+    if html:
+        code = _html_escape(code, quote=True)
+        increment = _html_escape(increment, quote=True)
+    head = "↻ 跟进" + (f" [{code}]" if code else "")
+    line = f"{head} {increment}" if increment else head
+    prior = format_prior_label(str(data.get("follow_up_of") or ""))
+    return f"{line} · 前情 {prior}" if prior else line
 
 
 def format_html_link(label: str, url: str | None) -> str:
@@ -149,10 +179,10 @@ def morning_text_blob(sections: list[dict[str, Any]], *, target_date: str = "") 
     items = [item for section in sections for item in section.get("items") or []]
     headlines = [str(item.get("headline") or "") for item in items]
     masthead = format_cn_masthead_date(target_date, "morning") if target_date else ""
-    display = " ".join([masthead, *TOPIC_LABELS.values(), *headlines])
+    display = " ".join([masthead, *TOPIC_LABELS.values(), *headlines, _UI_SUBSET_TEXT])
     body = "\n".join(
         [str(item.get("brief") or "") for item in items]
-        + headlines)
+        + headlines + [_UI_SUBSET_TEXT])
     return display, body
 
 
@@ -160,12 +190,12 @@ def evening_text_blob(stories: list[dict[str, Any]], *, target_date: str = "") -
     """Split evening stories into display-only and body character blobs."""
     headlines = [str(story.get("headline") or "") for story in stories]
     masthead = format_cn_masthead_date(target_date, "evening") if target_date else ""
-    disp_parts: list[str] = [masthead, *TOPIC_LABELS.values(), *headlines]
+    disp_parts: list[str] = [masthead, *TOPIC_LABELS.values(), *headlines, _UI_SUBSET_TEXT]
     body_parts: list[str] = [
         str(story.get(key) or "")
         for story in stories
         for key in ("facts_text", "perspectives_text", "community_text")
-    ] + headlines
+    ] + headlines + [_UI_SUBSET_TEXT]
     for story in stories:
         vb_disp, vb_body = _visual_blob_parts(story.get("visual_blocks"))
         disp_parts.extend(vb_disp)
