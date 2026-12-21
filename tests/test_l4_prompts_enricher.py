@@ -22,6 +22,7 @@ from src.pipeline.hn_enricher import search_hn_story_comments
 from src.pipeline.prompts import build_repair_prompts, build_triage_prompts
 from src.pipeline.story_enricher import (
     _COMMUNITY_DOMAINS,
+    _NOISE_EXCLUDE_DOMAINS,
     _simplify_community_query,
     enrich_evening_stories,
     verify_morning_headlines,
@@ -340,6 +341,37 @@ class StoryEnricherTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("lesswrong.com", _COMMUNITY_DOMAINS)
         self.assertNotIn("stratechery.com", _COMMUNITY_DOMAINS)
 
+    async def test_noise_domains_excluded_from_facts_expert_and_morning_verify(self) -> None:
+        self.assertEqual(len(_NOISE_EXCLUDE_DOMAINS), 12)
+        self.assertIn("threads.net", _NOISE_EXCLUDE_DOMAINS)
+        self.assertNotIn("msn.com", _NOISE_EXCLUDE_DOMAINS)
+        self.assertNotIn("yahoo.com", _NOISE_EXCLUDE_DOMAINS)
+
+        search = _FakeSearch()
+        await enrich_evening_stories(
+            web_search=search,
+            plan_items=[_plan_item(0)],
+            max_total_calls=44,
+            hn_search_fn=_FakeHn().search,
+        )
+        fact_calls = [c for c in search.calls if c["query"].startswith("fact query")]
+        expert_calls = [c for c in search.calls if c["query"].startswith("expert query")]
+        community_calls = [c for c in search.calls if c["query"].startswith("community query")]
+        self.assertEqual(len(fact_calls), 1)
+        self.assertEqual(len(expert_calls), 1)
+        self.assertEqual(len(community_calls), 1)
+        self.assertEqual(fact_calls[0]["exclude_domains"], _NOISE_EXCLUDE_DOMAINS)
+        self.assertEqual(expert_calls[0]["exclude_domains"], _NOISE_EXCLUDE_DOMAINS)
+        self.assertNotIn("exclude_domains", community_calls[0])
+        self.assertEqual(community_calls[0]["include_domains"], _COMMUNITY_DOMAINS)
+
+        morning = _FakeSearch()
+        await verify_morning_headlines(
+            web_search=morning, top_entries=[{"title_zh": "headline 0"}], max_calls=2
+        )
+        self.assertEqual(len(morning.calls), 1)
+        self.assertEqual(morning.calls[0]["exclude_domains"], _NOISE_EXCLUDE_DOMAINS)
+
     async def test_community_fallback_simplifies_and_retries_once(self) -> None:
         primary = "the Fed and rate cut"
         hn = _FakeHn()
@@ -546,6 +578,158 @@ class HnAlgoliaEnricherTests(unittest.IsolatedAsyncioTestCase):
                 await search_hn_story_comments("中文问题全角", client=client, now_ms=_TS), []
             )
         self.assertEqual(calls, ["/api/v1/search"])
+
+    async def test_http_failure_with_three_terms_does_not_trigger_fallback(self) -> None:
+        seen_queries: list[str] = []
+
+        def failing_handler(request: httpx.Request) -> httpx.Response:
+            seen_queries.append(request.url.params.get("query", ""))
+            return httpx.Response(500)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(failing_handler)) as client:
+            rows = await search_hn_story_comments(
+                "NASA parser rewrite design", client=client, now_ms=_TS
+            )
+        self.assertEqual(rows, [])
+        self.assertEqual(seen_queries, ["nasa parser rewrite design"])
+
+    async def test_first_round_mismatch_is_rejected(self) -> None:
+        requests: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request.url.path)
+            return httpx.Response(200, json={"hits": [{
+                "objectID": "11",
+                "title": "Unrelated cooking recipe thread",
+                "points": 50,
+                "num_comments": 20,
+                "created_at_i": 1_796_500_000,
+            }]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            rows = await search_hn_story_comments(
+                "parser rewrite", client=client, now_ms=_TS
+            )
+        self.assertEqual(rows, [])
+        self.assertEqual(requests, ["/api/v1/search"])
+
+    async def test_zero_hits_success_triggers_two_term_fallback(self) -> None:
+        seen_queries: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v1/search":
+                seen_queries.append(request.url.params.get("query", ""))
+                if len(seen_queries) == 1:
+                    return httpx.Response(200, json={"hits": []})
+                return httpx.Response(200, json={"hits": [{
+                    "objectID": "21",
+                    "title": "NASA rewrite of orbital parser",
+                    "points": 80,
+                    "num_comments": 30,
+                    "created_at_i": 1_796_500_000,
+                }]})
+            if request.url.path == "/api/v1/items/21":
+                return httpx.Response(200, json={"children": [{
+                    "type": "comment",
+                    "author": "alice",
+                    "text": "<p>A substantive comment about the orbital parser rewrite.</p>",
+                    "points": 12,
+                }]})
+            return httpx.Response(404)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            rows = await search_hn_story_comments(
+                "NASA parser rewrite design", client=client, now_ms=_TS
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["url"], "https://news.ycombinator.com/item?id=21")
+        self.assertEqual(len(seen_queries), 2)
+        fallback_terms = seen_queries[1].split()
+        self.assertEqual(len(fallback_terms), 2)
+        self.assertIn("nasa", fallback_terms)
+        self.assertIn("rewrite", fallback_terms)
+
+    async def test_fallback_hit_must_pass_guard_against_original_query(self) -> None:
+        requests: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request.url.path)
+            if request.url.path == "/api/v1/search":
+                query = request.url.params.get("query", "")
+                if query == "parser rewrite design":
+                    return httpx.Response(200, json={"hits": []})
+                return httpx.Response(200, json={"hits": [{
+                    "objectID": "31",
+                    "title": "Rewrite unrelated deep sea",
+                    "points": 40,
+                    "num_comments": 15,
+                    "created_at_i": 1_796_500_000,
+                }]})
+            return httpx.Response(200, json={"children": [{
+                "type": "comment",
+                "author": "bob",
+                "text": "<p>Long enough fallback comment body for the guard test.</p>",
+            }]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            rows = await search_hn_story_comments(
+                "parser rewrite design", client=client, now_ms=_TS
+            )
+        self.assertEqual(rows, [])
+        self.assertEqual(requests, ["/api/v1/search", "/api/v1/search"])
+
+    async def test_pick_hit_inspects_only_first_two_hits_and_skips_empty_comments(self) -> None:
+        requests: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request.url.path)
+            if request.url.path == "/api/v1/search":
+                return httpx.Response(200, json={"hits": [
+                    {
+                        "objectID": "41",
+                        "title": "Parser rewrite empty thread",
+                        "points": 10,
+                        "num_comments": 5,
+                        "created_at_i": 1_796_500_000,
+                    },
+                    {
+                        "objectID": "42",
+                        "title": "Parser rewrite second thread",
+                        "points": 20,
+                        "num_comments": 8,
+                        "created_at_i": 1_796_500_000,
+                    },
+                    {
+                        "objectID": "43",
+                        "title": "Parser rewrite third thread",
+                        "points": 30,
+                        "num_comments": 9,
+                        "created_at_i": 1_796_500_000,
+                    },
+                ]})
+            if request.url.path == "/api/v1/items/41":
+                return httpx.Response(200, json={"children": []})
+            if request.url.path == "/api/v1/items/42":
+                return httpx.Response(200, json={"children": [{
+                    "type": "comment",
+                    "author": "carol",
+                    "text": "<p>Second hit has a useful substantive comment body.</p>",
+                    "points": 4,
+                }]})
+            return httpx.Response(200, json={"children": [{
+                "type": "comment",
+                "author": "dave",
+                "text": "<p>Third hit should never be inspected by the picker.</p>",
+            }]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            rows = await search_hn_story_comments(
+                "parser rewrite", client=client, now_ms=_TS
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["url"], "https://news.ycombinator.com/item?id=42")
+        self.assertEqual(requests, ["/api/v1/search", "/api/v1/items/41", "/api/v1/items/42"])
+        self.assertNotIn("/api/v1/items/43", requests)
 
 
 if __name__ == "__main__":

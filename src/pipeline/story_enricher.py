@@ -10,19 +10,17 @@ from typing import Any
 
 from src.collectors.http_safe import build_safe_http_client
 from src.common.schemas import EveningStoryPlanItem
-from src.pipeline.hn_enricher import search_hn_story_comments
+from src.pipeline.hn_enricher import _QUERY_STOPWORDS, search_hn_story_comments
 
 logger = logging.getLogger(__name__)
 
 _COMMUNITY_DOMAINS = ("reddit.com", "news.ycombinator.com", "lobste.rs", "lesswrong.com")
+_NOISE_EXCLUDE_DOMAINS = (
+    "facebook.com", "linkedin.com", "youtube.com", "youtu.be",
+    "tiktok.com", "instagram.com", "x.com", "twitter.com",
+    "threads.net", "tavily.com", "mlq.ai", "pinterest.com",
+)
 _QUERY_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9]+")
-_QUERY_STOPWORDS = frozenset({
-    "the", "and", "for", "with", "that", "this", "from", "into", "over", "after",
-    "about", "than", "then", "when", "what", "why", "how", "who", "will", "would",
-    "could", "should", "have", "has", "had", "are", "was", "were", "not", "but",
-    "you", "your", "our", "out", "more", "most", "new", "says", "said", "its",
-    "his", "her", "their", "they", "them", "there", "here", "now", "via", "amp",
-})
 
 
 def _is_enabled(web_search: Any | None) -> bool:
@@ -67,6 +65,7 @@ async def _bucket_search(
     days: int | None = None,
     time_range: str | None = None,
     include_domains: tuple[str, ...] | None = None,
+    exclude_domains: tuple[str, ...] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Run one budgeted, failure-tolerant Tavily search; return (rows, budget_reserved)."""
     cleaned = (query or "").strip()
@@ -79,6 +78,8 @@ async def _bucket_search(
         call_kwargs["time_range"] = time_range
     if include_domains:
         call_kwargs["include_domains"] = include_domains
+    if exclude_domains:
+        call_kwargs["exclude_domains"] = exclude_domains
     try:
         results, _meta = await web_search.search(cleaned[:240], **call_kwargs)
     except Exception as exc:  # web search is best-effort; digest must still render
@@ -178,6 +179,7 @@ async def _enrich_one(
     buckets: dict[str, list[dict[str, Any]]] = {}
     facts, _ = await _bucket_search(
         web_search, budget, item.fact_query, max_results=4, topic="news", days=3,
+        exclude_domains=_NOISE_EXCLUDE_DOMAINS,
     )
     if facts:
         buckets["facts_web"] = facts
@@ -188,6 +190,7 @@ async def _enrich_one(
         buckets["community_web"] = community
     experts, _ = await _bucket_search(
         web_search, budget, item.expert_query, max_results=4, topic="general", time_range="week",
+        exclude_domains=_NOISE_EXCLUDE_DOMAINS,
     )
     if experts:
         buckets["expert_web"] = experts
@@ -276,7 +279,8 @@ async def verify_morning_headlines(
         meta: dict[str, Any] = {"status": "error"}
         try:
             results, meta = await web_search.search(
-                headline, max_results=3, topic="news", days=2
+                headline, max_results=3, topic="news", days=2,
+                exclude_domains=_NOISE_EXCLUDE_DOMAINS,
             )
         except Exception as exc:  # headline verification is best-effort only
             logger.warning("Morning headline verification failed: %s", type(exc).__name__)

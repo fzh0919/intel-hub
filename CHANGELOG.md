@@ -4,6 +4,20 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-21
+
+### Added
+
+- Read-only multi-day observation script `scripts/source_stats.py` (`--db`, `--days`, `--config`) for the per-source funnel with adoption rate, aggregation distribution for `am` / `pm_deep` / `pm_brief`, `pm_deep` enrichment buckets split by topic (including HN hit rate), top external link domains and the share of `facts_web` links matching a local original domain.
+
+### Changed
+
+- Evening and morning web enrichment exclude a static list of social and low-quality domains (`facebook.com`, `linkedin.com`, `youtube.com`, `youtu.be`, `tiktok.com`, `instagram.com`, `x.com`, `twitter.com`, `threads.net`, `tavily.com`, `mlq.ai`, `pinterest.com`) from `facts_web`, `expert_web` and morning headline verification; `community_web` is unchanged.
+
+### Fixed
+
+- Hacker News Algolia community enrichment now uses the shared stopword/content-term tokenizer, requires a title match of at least two content terms against the original query (all terms for two-term queries), inspects at most the first two candidates, and retries once with two core terms after a successful search with no guard-passing hit; HTTP failures never trigger the retry.
+
 ## [0.5.0] - 2026-12-19
 
 ### Added

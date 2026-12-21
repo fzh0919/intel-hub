@@ -58,3 +58,9 @@ docker compose exec intel-hub python scripts/repeat_stats.py --days 7
 ```
 
 Add `--explain` for the signals behind each repeat pair or `--json` for machine-readable output.
+
+To review per-source adoption rates, multi-source aggregation ratios, per-topic enrichment hit rates and external link domains over a multi-day window, run the read-only source statistics script:
+
+```bash
+docker compose exec intel-hub python scripts/source_stats.py --days 14
+```
