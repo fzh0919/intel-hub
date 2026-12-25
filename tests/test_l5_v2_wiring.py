@@ -697,8 +697,9 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         commands = self._commands(repo)
-        am_text = "\n".join(await commands.dispatch("/digest am"))
-        pm_text = "\n".join(await commands.dispatch("/digest pm"))
+        with patch("src.bot.commands.now_utc_ms", return_value=MON_2005_MS):
+            am_text = "\n".join(await commands.dispatch("/digest am"))
+            pm_text = "\n".join(await commands.dispatch("/digest pm"))
         self.assertIn("早报专属内容", am_text)
         self.assertNotIn("晚报专属内容", am_text)
         self.assertIn("晚报专属内容", pm_text)
