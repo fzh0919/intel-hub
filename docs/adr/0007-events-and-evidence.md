@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-25
+- Revised: section 1 by [ADR 0009](./0009-editor-desk-and-ranking.md), when `editor_desk` is on.
 
 ## Context
 

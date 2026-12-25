@@ -23,6 +23,17 @@ Code under `src/` is split into six layers. A layer may import only from the lay
 4. **Brief (reserved budget).** Morning, evening and weekly jobs read extracted entries through a cursor, not a "last 24 hours" query (see below), and write stories, Markdown and HTML.
 5. **Serve.** `/ask` and the read API query the archive with SQLite FTS5 plus a `LIKE` fallback, on reader threads. Questions that name a period search only that period.
 
+## Editor desk
+
+With `pipeline.editor_desk: on`, the morning and evening briefings choose stories in [`pipeline/desk_flow.py`](../src/pipeline/desk_flow.py). The scoring and picking rules are pure code in [`engine/ranking.py`](../src/engine/ranking.py), with no model call and no storage. The model is called in two places: [`pipeline/editor_desk.py`](../src/pipeline/editor_desk.py) (stage `editor_desk`) and [`pipeline/desk_plan.py`](../src/pipeline/desk_plan.py) (the follow-up check).
+
+1. **Candidates.** The reports of the briefing's look-back window, at most 72 hours old, are trimmed to 300. Reports scoring 9 or more are always kept.
+2. **Merge and rate.** One call groups the reports into events across languages and sections, and rates each event. Code checks the answer. If important reports are missing, one more small call places them; any still missing become events of their own. Code then scores, discounts and orders the events.
+3. **Shortlist and follow-up check.** Code keeps the top 35 events. One more call compares them with earlier issues (`digest_select` in the evening, `morning_plan` in the morning). Without its answer, code applies its own rules to the same data.
+4. **Pick.** Code picks the stories by the briefing's rules and hands them to the existing writers. A failed merge or rating call makes the briefing use the old selection path.
+
+Stories chosen by the desk keep their rating in `enrichment_stats.desk`.
+
 ## Data model
 
 One SQLite file in WAL mode with `busy_timeout`. All writes go through a single async lock; reads use separate read-only connections. Timestamps are stored as UTC epoch milliseconds and converted to the configured `time_zone` only for display and schedule boundaries. Schema changes are additive only (`CREATE TABLE IF NOT EXISTS`, add missing columns); tables are never dropped. Data repairs are numbered steps in `storage/db/migrations.py`, tracked by `PRAGMA user_version` and preceded by a backup.
@@ -68,7 +79,7 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 [`src/engine/rate_limiter.py`](../src/engine/rate_limiter.py) puts every LLM call through two gates ([ADR 0001](./adr/0001-zero-token-collection-and-budgeted-llm.md)):
 
 - **Rate:** a token bucket at `LLM_MAX_RPM`. When both kinds of call are waiting, reserved stages go first.
-- **Daily budget:** request and token budgets reset at UTC midnight. General stages (`triage`, `extract*`) may use only `1 − LLM_RESERVED_BUDGET_RATIO` of the day. Reserved stages (`morning_brief`, `morning_plan`, `digest_*`, `weekly_meta`, `qa`, `photo_curate`, `html_translate`) may use the whole budget, and `/ask` stops short of a floor kept for the scheduled digest.
+- **Daily budget:** request and token budgets reset at UTC midnight. General stages (`triage`, `extract*`) may use only `1 − LLM_RESERVED_BUDGET_RATIO` of the day. Reserved stages (`morning_brief`, `morning_plan`, `editor_desk`, `digest_*`, `weekly_meta`, `qa`, `photo_curate`, `html_translate`) may use the whole budget, and `/ask` stops short of a floor kept for the scheduled digest.
 
 Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An upstream `429` with a long `Retry-After` puts the whole limiter into a cooldown (capped at one hour).
 

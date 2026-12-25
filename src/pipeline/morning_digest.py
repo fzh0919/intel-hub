@@ -11,6 +11,7 @@ from typing import Any
 from src.common.issue_clock import issue_time
 from src.common.topics import ACTIVE_TOPICS
 from src.common.time_utils import now_utc_ms
+from src.config import RankingConfig
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
 from src.engine.event_pool import with_related
 from src.pipeline.briefing_html import (
@@ -21,14 +22,16 @@ from src.pipeline.digest_synthesizer import (
 )
 from src.pipeline.briefing_packing import MORNING_POOL_PER_TOPIC
 from src.pipeline.candidate_pool import FETCH_FACTOR, _by_active_topic, _cap_per_source
+from src.pipeline.desk_flow import FETCH_PER_TOPIC
 from src.pipeline.drafts import IssueDraft
 from src.storage.db.state_repo import StateRepo
 from src.pipeline.evidence import review_story, supported_text
 from src.pipeline.html_options import DEFAULT_HTML_OPTIONS, HtmlOptions
 from src.pipeline.llm_client import LLMClient, SchemaValidationError, TransientLLMError
+from src.pipeline.morning_desk import attach_desk_stats, build_desk_outcome, desk_pool, old_pool, write_topic
 from src.pipeline.morning_render import _render_chunks, _render_markdown, _story_rows
 from src.pipeline.morning_plan import build_morning_plan
-from src.pipeline.morning_writer import _degrade_topic_from_plan, _synthesize_topic
+from src.pipeline.morning_writer import _degrade_topic_from_plan
 from src.pipeline.story_enricher import verify_morning_headlines
 from src.pipeline.story_repetition import continue_storyline, load_reported_memory
 
@@ -118,7 +121,7 @@ async def _synthesize_sections(
             if results[topic] is not None:
                 return
             try:
-                results[topic] = await _synthesize_topic(
+                results[topic] = await write_topic(
                     llm_client=llm_client, target_date=target_date, topic=topic,
                     plan_stories=stories, entries_by_id=entries_by_id,
                     web_context=web_context, ref_ms=ref_ms,
@@ -151,6 +154,7 @@ async def _synthesize_sections(
             degraded.append(topic)
         else:
             sections.append(results[topic])  # type: ignore[arg-type]
+    attach_desk_stats(sections, plan_by_topic)
     return sections, degraded
 
 def _planned_entries(
@@ -221,16 +225,18 @@ async def _empty_morning_result(
 
 async def _fetch_morning_candidates(
     intel_repo: Any, *, window_start_ms: int, digest_min_score: int,
-    exclude_source_ids: tuple[str, ...], source_soft_cap: int | None = None,
+    exclude_source_ids: tuple[str, ...], source_soft_cap: int | None = None, desk: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     fetch_kwargs: dict[str, Any] = {
         "since_ms": window_start_ms, "min_score": digest_min_score,
         # More than the pool, so other sources can take the places a busy one gives up.
-        "limit_per_topic": MORNING_POOL_PER_TOPIC * FETCH_FACTOR, "exclude_claimed": True,
+        "limit_per_topic": FETCH_PER_TOPIC if desk else MORNING_POOL_PER_TOPIC * FETCH_FACTOR, "exclude_claimed": True,
     }
     if exclude_source_ids:
         fetch_kwargs["exclude_source_ids"] = exclude_source_ids
     by_topic = _by_active_topic(await intel_repo.fetch_recent_by_topic(**fetch_kwargs))
+    if desk:  # the desk trims by age and score itself, without a per-source cap
+        return by_topic
     return {topic: _cap_per_source(rows, source_soft_cap, MORNING_POOL_PER_TOPIC) for topic, rows in by_topic.items()}
 
 
@@ -246,21 +252,40 @@ async def _empty_morning_with_meta(
     return _attach_plan_meta(result, planner_fallback, stats)
 
 
-async def _prepare_plan(
-    *, draft: IssueDraft, llm_client: LLMClient, run_key: str, target_date: str, intel_repo: Any,
-    story_repo: Any, by_topic: dict[str, list[dict[str, Any]]],
-    max_total_stories: int, ref_ms: int,
-) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
+async def _planning_context(
+    intel_repo: Any, story_repo: Any, by_topic: dict[str, list[dict[str, Any]]], target_date: str,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[int, dict[str, Any]], list[dict[str, Any]]]:
+    """Load the candidates in full and what earlier issues reported about them."""
     by_topic = await _hydrate_by_topic(intel_repo, by_topic)
     entries_by_id = {int(row["id"]): row for rows in by_topic.values() for row in rows}
     memory = await load_reported_memory(story_repo, target_date, by_topic, suffixes=("pm", "am"))
+    return by_topic, entries_by_id, memory
+
+
+async def _prepare_plan(
+    *, draft: IssueDraft, llm_client: LLMClient, run_key: str, target_date: str, intel_repo: Any,
+    story_repo: Any, by_topic: dict[str, list[dict[str, Any]]],
+    max_total_stories: int, ref_ms: int, ranking: RankingConfig | None = None,
+    source_soft_cap: int | None = None,
+) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
+    pool, entries_by_id, memory = await _planning_context(
+        intel_repo, story_repo, desk_pool(by_topic, ref_ms) if ranking else by_topic, target_date)
     outcome: dict[str, Any] | None = draft.part("plan")
     if outcome is not None:
         await _load_missing_entries(intel_repo, outcome, entries_by_id)
         return entries_by_id, outcome
-    outcome = await build_morning_plan(
-        llm_client=llm_client, run_key=run_key, target_date=target_date,
-        by_topic=by_topic, memory=memory, max_total_stories=max_total_stories, now_ms=ref_ms)
+    if ranking is not None:
+        outcome = await build_desk_outcome(
+            llm_client, pool, memory, ranking=ranking, run_key=run_key, target_date=target_date,
+            max_total_stories=max_total_stories, now_ms=ref_ms)
+        if outcome is None:
+            logger.warning("Editor desk unavailable for %s; using the old morning planner", run_key)
+            pool, entries_by_id, memory = await _planning_context(
+                intel_repo, story_repo, old_pool(by_topic, source_soft_cap), target_date)
+    if outcome is None:
+        outcome = await build_morning_plan(
+            llm_client=llm_client, run_key=run_key, target_date=target_date,
+            by_topic=pool, memory=memory, max_total_stories=max_total_stories, now_ms=ref_ms)
     outcome["by_topic"] = {
         topic: [continue_storyline(story, memory, entries_by_id) for story in stories]
         for topic, stories in (outcome.get("by_topic") or {}).items()}
@@ -307,7 +332,7 @@ async def run_morning_brief(
     uk_date: str | None = None, now_ms: int | None = None, concurrency: int = 2,
     on_progress: Callable[[], None] | None = None,
     exclude_source_ids: tuple[str, ...] = (), source_soft_cap: int | None = None,
-    options: HtmlOptions = DEFAULT_HTML_OPTIONS, raw_repo: Any | None = None, phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None,
+    options: HtmlOptions = DEFAULT_HTML_OPTIONS, raw_repo: Any | None = None, phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None, ranking: RankingConfig | None = None,
 ) -> dict[str, Any]:
     """Run the Morning Brief without stamping intel_entries.digest_id."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
@@ -323,7 +348,7 @@ async def run_morning_brief(
     }
     by_topic = await _fetch_morning_candidates(
         intel_repo, window_start_ms=window_start_ms, digest_min_score=digest_min_score,
-        exclude_source_ids=exclude_source_ids, source_soft_cap=source_soft_cap)
+        exclude_source_ids=exclude_source_ids, source_soft_cap=source_soft_cap, desk=ranking is not None)
     if not any(by_topic.values()):
         stats = _finalize_stats(run_key, {"stats": {}, "planner_fallback": False})
         _log_repetition_stats(stats)
@@ -334,7 +359,7 @@ async def run_morning_brief(
     entries_by_id, outcome = await _prepare_plan(
         draft=draft, llm_client=llm_client, run_key=run_key, target_date=target_date,
         intel_repo=intel_repo, story_repo=story_repo, by_topic=by_topic,
-        max_total_stories=max_total_stories, ref_ms=ref_ms)
+        max_total_stories=max_total_stories, ref_ms=ref_ms, ranking=ranking, source_soft_cap=source_soft_cap)
     planner_fallback = bool(outcome.get("planner_fallback"))
     stats = _finalize_stats(run_key, outcome)
     _log_repetition_stats(stats)

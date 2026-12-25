@@ -40,6 +40,7 @@ StageName = Literal[
     "weekly_meta",
     "qa",
     "photo_curate",
+    "editor_desk",
 ]
 DigestStatus = Literal["SYNTHESIZED", "SENT", "FAILED"]
 DigestEdition = Literal["morning", "evening"]

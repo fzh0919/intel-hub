@@ -30,6 +30,17 @@ pipeline:
   triage_request_size: 8
   # Group reports of the same event: off, shadow (group and show, briefings unchanged) or on.
   event_merging: shadow
+  # Editor desk: "off" keeps the old selection; "on" lets one model call group and rate the reports, and code orders and picks.
+  editor_desk: "off"
+  # Used only when editor_desk is "on". An empty region or interests leaves that rating out of the score.
+  ranking:
+    reader_region: ""
+    interests: ""
+    weights:
+      world: 35
+      reader: 25
+      interest: 25
+      novelty: 15
   worker_peak_poll_seconds: 180
   worker_peak_extract_batch: 2
   worker_peak_triage_batch: 4

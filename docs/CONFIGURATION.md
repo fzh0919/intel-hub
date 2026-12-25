@@ -214,6 +214,40 @@ All keys are optional; defaults are shown. Times are local time in `time_zone`. 
 | `html_evening_max_photos` | `6` | 0–8. |
 | `prompt_version` | `v3` | Recorded on every extracted entry. Change it only when you change the prompts. |
 
+#### Editor desk (optional)
+
+With `editor_desk: on`, one model call (stage `editor_desk`) groups the reports of one event and rates each event. Code scores, orders and picks the stories. The design is in [ADR 0009](./adr/0009-editor-desk-and-ranking.md); what the reader sees is in [Usage](./USAGE.md#editor-desk-optional).
+
+| Key | Default | Notes |
+| :--- | :--- | :--- |
+| `editor_desk` | `off` | `on` or `off`. `off` keeps the old selection path. A failed desk call falls back to the old path for that run. |
+| `ranking.reader_region` | `""` | Up to 80 characters, e.g. `Canada`. Empty leaves out the reader rating (`reader`). |
+| `ranking.interests` | `""` | Up to 300 characters, e.g. `science, sport`. Empty leaves out the interest rating (`interest`). |
+| `ranking.weights.world` | `35` | Weight of the effect on the world, 0–100. |
+| `ranking.weights.reader` | `25` | Weight of the effect on the reader's region, 0–100. |
+| `ranking.weights.interest` | `25` | Weight of the reader's interests, 0–100. |
+| `ranking.weights.novelty` | `15` | Weight of new developments, 0–100. |
+
+Only the proportions matter, and the four weights may not all be zero. When `reader_region` or `interests` is empty, that rating is left out and its weight is dropped; the other weights are scaled to add up to 100, so the score lines keep their meaning. For example, with the defaults and empty `interests`, the weights become world 46.7, reader 33.3, novelty 20 and interest 0. With both empty, world becomes 70 and novelty 30. With both set, the weights stay as written.
+
+**Settings the desk does not use**
+
+While `editor_desk: on`, the table below says which settings still apply to the stories the desk chooses. If the desk falls back to the old path for a run, all settings apply again on that run.
+
+| Setting | With `editor_desk: on` |
+| :--- | :--- |
+| `evening_stories_per_topic_min` / `_max` | Ignored. |
+| `evening_deep_max_total` | Ignored. Code allows 8 deep stories, or up to 10 when major news fills the rest, and at least 4 if enough stories qualify. |
+| `evening_brief_per_topic_max` | Ignored. |
+| `evening_max_total_stories` | Ignored. Code allows 18 stories in total, deep and short together. |
+| `evening_candidate_pool_per_topic` | Ignored for selection. The desk reads up to 600 candidates per topic and keeps at most 300 in total. |
+| `evening_source_soft_cap` | Ignored. |
+| `morning_source_soft_cap` | Ignored. |
+| `morning_max_total_stories` | Caps the total, but code never takes more than 14 stories. |
+| `evening_candidate_max_age_hours`, `morning_window_hours` | Still set how far back the desk looks, but the desk never reads reports older than 72 hours. |
+| `digest_min_score`, `topics[].max_stories` | Still apply. A section's `max_stories` caps that section in both briefings. |
+| `morning_tavily_budget`, `evening_tavily_budget`, `evening_concurrency`, `html_*` | Still apply. They govern searching and writing, not selection. |
+
 ### `sources`
 
 Every source needs a unique `source_id` and a `source_type`.

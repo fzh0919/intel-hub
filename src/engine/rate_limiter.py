@@ -16,6 +16,7 @@ _RESERVED_STAGES = frozenset(
     {
         "morning_brief",
         "morning_plan",
+        "editor_desk",
         "digest_select",
         "digest_dossier",
         "digest_brief",

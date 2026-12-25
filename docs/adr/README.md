@@ -12,3 +12,4 @@ Why Intel Hub is built the way it is. Each record keeps the reasoning of its dat
 | [0006](./0006-story-identity-and-repetition.md) | Story identity and repetition control for briefings |
 | [0007](./0007-events-and-evidence.md) | Events and evidence are decided by code |
 | [0008](./0008-preferences-topics-and-backup-endpoint.md) | Preferences change the order, not the archive |
+| [0009](./0009-editor-desk-and-ranking.md) | One editor desk call groups and rates; code ranks and picks |

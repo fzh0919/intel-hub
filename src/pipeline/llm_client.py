@@ -37,7 +37,10 @@ _REQUEST_REJECTED = frozenset({400, 413, 422})
 _BEST_EFFORT_STAGES = frozenset({"html_translate", "photo_curate"})
 _WORKER_STAGES = frozenset({"triage", "extract", "extract_map", "extract_reduce", "digest_brief", "html_translate"})
 _SYNTHESIS_STAGES = frozenset(
-    {"morning_brief", "morning_plan", "digest_select", "digest_dossier", "digest", "weekly_meta", "qa", "photo_curate"}
+    {
+        "morning_brief", "morning_plan", "editor_desk", "digest_select", "digest_dossier", "digest", "weekly_meta", "qa",
+        "photo_curate",
+    }
 )
 
 

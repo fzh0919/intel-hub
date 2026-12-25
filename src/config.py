@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.common.issue_clock import configure_clock
@@ -193,6 +193,33 @@ class PeakWindowConfig(BaseModel):
         return self
 
 
+class RankingWeights(BaseModel):
+    """How much each editor-desk rating counts; only the proportions matter."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    world: float = Field(default=35, ge=0, le=100)
+    reader: float = Field(default=25, ge=0, le=100)
+    interest: float = Field(default=25, ge=0, le=100)
+    novelty: float = Field(default=15, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def _require_some_weight(self) -> RankingWeights:
+        if not any((self.world, self.reader, self.interest, self.novelty)):
+            raise ValueError("ranking weights cannot all be zero")
+        return self
+
+
+class RankingConfig(BaseModel):
+    """Who the editor desk ranks for. An empty region or interests leaves that rating out of the score."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reader_region: str = Field(default="", max_length=80)
+    interests: str = Field(default="", max_length=300)
+    weights: RankingWeights = Field(default_factory=RankingWeights)
+
+
 class PipelineConfig(BaseModel):
     """Pipeline tuning. Fields ending in ``_uk`` mean local time in ``time_zone``; the name is historical."""
 
@@ -234,6 +261,8 @@ class PipelineConfig(BaseModel):
     article_extractor: Literal["auto", "builtin"] = "auto"
     triage_request_size: int = Field(default=8, ge=1, le=10)
     event_merging: Literal["off", "shadow", "on"] = "shadow"
+    editor_desk: Literal["off", "on"] = "off"
+    ranking: RankingConfig = Field(default_factory=RankingConfig)
     worker_poll_seconds: int = Field(default=15, ge=1, le=300)
     worker_peak_poll_seconds: int = Field(default=180, ge=1, le=3600)
     worker_peak_extract_batch: int = Field(default=2, ge=1, le=20)
@@ -257,6 +286,14 @@ class PipelineConfig(BaseModel):
                 raise ValueError(f"set either '{key}' or '{name}', not both")
             cleaned[name] = value
         return cleaned
+
+    @field_validator("editor_desk", mode="before")
+    @classmethod
+    def _read_yaml_switch(cls, value: Any) -> Any:
+        """YAML 1.1 reads a bare ``on`` or ``off`` as a boolean."""
+        if isinstance(value, bool):
+            return "on" if value else "off"
+        return value
 
     @field_validator("time_zone")
     @classmethod

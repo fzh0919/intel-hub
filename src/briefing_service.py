@@ -191,6 +191,7 @@ class BriefingService:
             "options": await self._html_options(),
             "phase_deadline_mono": deadline,
             "state_repo": self._state_repo,
+            "ranking": cfg.ranking if cfg.editor_desk == "on" else None,
             **overrides,
         }
         if edition == "am":

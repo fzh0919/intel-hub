@@ -22,6 +22,20 @@ If the service was down at the scheduled time, last evening's digest is still pr
 
 If a briefing is interrupted, the next attempt within three hours keeps the stories that were already written. If the model could not select the stories the first time, it starts over.
 
+### Editor desk (optional)
+
+With `editor_desk: on` in [`config.yaml`](./CONFIGURATION.md#editor-desk-optional), the morning brief and the evening digest choose their stories this way. One model call groups the reports of one event, also across languages and sections, and rates each event. A second, short call compares the chosen events with earlier issues. Code then scores, orders and picks the stories. The model does not decide the order.
+
+What changes for you:
+
+- Sections, layout and delivery stay the same. Inside a section, stories follow their score; in the morning brief, ordinary follow-ups still come last.
+- Older reports count for less, and so do claims, opinions and rumours. The third and later stories of one theme count for less, unless the news is major.
+- A story that an earlier issue already reported is left out unless something new happened since.
+- In the evening digest, every report of a printed story is marked as used, so it is not offered again.
+- A story chosen by the desk shows a rating line in `/story`, for example `评分 47：世界 2 · 本地 1 · 兴趣 2 · 新进展 2 · 折扣 ×0.8`. The score ranks the story: the higher, the earlier. Followed stories and stories with several outlets get extra points before the discount. The four ratings run from 0 to 3. `本地` is 0 when no region is set, and `兴趣` is 0 when no interests are set. `折扣 ×0.8` appears when the score was discounted, and `重大` marks major news. Stories written without the desk have no rating line.
+
+A rating is the model's judgement, not a check of the facts. Ratings vary somewhat from run to run, so the same story may get a different score on another day, and the quality depends on the model you use.
+
 ### What the labels mean
 
 | Label | Meaning |

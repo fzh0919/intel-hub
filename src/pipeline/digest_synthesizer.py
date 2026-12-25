@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ from src.common.topics import ACTIVE_TOPICS
 from src.common.time_utils import ms_to_uk_date, now_utc_ms
 from src.engine.event_pool import with_related
 from src.engine.preferences import is_muted, overlooked
+from src.config import RankingConfig
 from src.pipeline.briefing_html import (
     build_funnel_stats, format_html_link, render_evening_issue,
     safe_http_url, split_telegram_html, strip_html_tags,
@@ -22,6 +23,7 @@ from src.pipeline.briefing_html import (
 from src.pipeline.briefing_prompts import build_evening_selection_prompts
 from src.pipeline.candidate_pool import _load_candidate_pool
 from src.pipeline.drafts import IssueDraft
+from src.pipeline.evening_desk import load_desk_pool, select_with_desk
 from src.pipeline.evening_briefs import (
     _LLM_FAILURES, _deterministic_item, _safe_progress, _story_links,
     normalize_plan, run_briefs,
@@ -69,7 +71,9 @@ async def _finalize_evening(
     digest_repo: Any, markdown_archive: Any, enrichment_stats: dict[str, Any],
     options: HtmlOptions, llm_client: LLMClient | None = None, concurrency: int = 3,
     enriched_by_code: dict[str, dict[str, list[dict[str, Any]]]] | None = None,
-    raw_repo: Any | None = None, phase_deadline_mono: float | None = None) -> dict[str, Any]:
+    raw_repo: Any | None = None, phase_deadline_mono: float | None = None,
+    notes: dict[str, Any] | None = None) -> dict[str, Any]:
+    also_used = _attach_desk(stories, notes or {})  # before the stories are saved
     full_md = _render_markdown(run_key, stories)
     archive_path = markdown_archive.write_daily(run_key, full_md)
     full_chunks = [chunk for position, topic in enumerate(ACTIVE_TOPICS, start=1)
@@ -98,7 +102,7 @@ async def _finalize_evening(
     published = [int(resolved_entries[i].get("published_at_ms") or ref_ms) for i in cited_ids if i in resolved_entries]
     await digest_repo.commit_synthesized_digest(
         uk_date=run_key, window_start_ms=min(published) if published else ref_ms,
-        window_end_ms=max(published) if published else ref_ms, entry_ids=cited_ids,
+        window_end_ms=max(published) if published else ref_ms, entry_ids=list(dict.fromkeys([*cited_ids, *also_used])),
         digest_markdown=full_md, archive_path=str(archive_path),
         telegram_chunks=chunks, created_at_ms=ref_ms, claim_entries=True,
         html_archive_path=str(html_path) if html_path is not None else None)
@@ -317,9 +321,50 @@ def _drafted_plan(draft: IssueDraft) -> tuple[list[EveningStoryPlanItem], dict[s
     return ([EveningStoryPlanItem.model_validate(item) for item in plan[0]], plan[1]) if plan else None
 
 
-async def _save_plan(draft: IssueDraft, selected: list[EveningStoryPlanItem], stats: dict[str, Any]) -> None:
+async def _save_plan(
+    draft: IssueDraft, selected: list[EveningStoryPlanItem], stats: dict[str, Any], notes: dict[str, Any],
+) -> None:
     if not any(item.rule_only for item in selected):
-        await draft.save("plan", [[item.model_dump() for item in selected], stats])
+        await draft.save("plan", [[item.model_dump() for item in selected], stats, *([notes] if notes else [])])
+
+
+async def _choose_plan(
+    llm_client: LLMClient, *, draft: IssueDraft, ranking: RankingConfig | None,
+    desk_pool: dict[str, list[dict[str, Any]]], by_topic: dict[str, list[dict[str, Any]]],
+    memory: list[dict[str, Any]], story_repo: Any | None, digest_repo: Any, target_date: str, ref_ms: int,
+    morning_stories: list[dict[str, Any]], run_key: str, **limits: Any,
+) -> tuple[list[EveningStoryPlanItem], dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    """Return (plan, repetition stats, desk notes, reported memory): drafted, from the desk, or the old way."""
+    if drafted := _drafted_plan(draft):
+        saved = draft.part("plan")
+        return (*drafted, saved[2] if len(saved) > 2 else {}, memory)
+    cutoff_ms = await previous_pm_cutoff_ms(memory, digest_repo, target_date)
+    if ranking is not None:
+        desk = await select_with_desk(
+            llm_client, ranking, desk_pool, morning_stories=morning_stories, memory=memory, cutoff_ms=cutoff_ms,
+            target_date=target_date, ref_ms=ref_ms)
+        if desk is not None:
+            stats = _repetition_stats(run_key, desk.items, desk.skipped, desk.merged)
+            if not desk.items and not desk.skipped:
+                stats["quiet_reason"] = "今天没有达到上榜分数线的新内容。"
+            return desk.items, stats, desk.notes, memory
+        logger.warning("Editor desk unavailable; using the old selection path")
+        memory = await load_reported_memory(story_repo, target_date, by_topic)
+        cutoff_ms = await previous_pm_cutoff_ms(memory, digest_repo, target_date)
+    selected, stats = await _select_plan(
+        llm_client, target_date, by_topic, morning_stories, ref_ms=ref_ms, run_key=run_key,
+        yesterday_memory=memory, yesterday_cutoff_ms=cutoff_ms, **limits)
+    return selected, stats, {}, memory
+
+
+def _attach_desk(stories: list[dict[str, Any]], notes: dict[str, Any]) -> list[int]:
+    """Keep each story's desk rating and return every report its event covered."""
+    members: list[int] = []
+    for story in stories:
+        if note := notes.get(str(story["entry_ids"][0])):
+            story["enrichment_stats"] = {**(story.get("enrichment_stats") or {}), "desk": note["desk"]}
+            members.extend(note["members"])
+    return members
 
 
 async def _already_saved(digest_repo: Any, run_key: str, target_date: str) -> dict[str, Any] | None:
@@ -341,7 +386,7 @@ async def run_daily_digest(
     options: HtmlOptions = DEFAULT_HTML_OPTIONS, raw_repo: Any | None = None, deep_max_per_topic: int | None = None,
     brief_max_per_topic: int | None = None, deep_max_total: int | None = None, exclude_entry_ids: Any = (),
     source_soft_cap: int | None = None, candidate_max_age_hours: int = 72,
-    phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None,
+    phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None, ranking: RankingConfig | None = None,
 ) -> dict[str, Any]:
     """Run the Evening Deep Digest with crash-safe 2-phase commit."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
@@ -350,33 +395,33 @@ async def run_daily_digest(
         return resumed
     by_topic = await _load_candidate_pool(
         intel_repo, digest_min_score=digest_min_score, pool_per_topic=candidate_pool_per_topic,
-        exclude_source_ids=exclude_source_ids, source_soft_cap=source_soft_cap,
-        candidate_max_age_hours=candidate_max_age_hours)
-    entries_by_id = {int(row["id"]): row for rows in by_topic.values() for row in rows}
+        exclude_source_ids=exclude_source_ids, source_soft_cap=source_soft_cap, candidate_max_age_hours=candidate_max_age_hours)
+    desk_pool = await load_desk_pool(
+        intel_repo, digest_min_score=digest_min_score, exclude_source_ids=exclude_source_ids,
+        candidate_max_age_hours=candidate_max_age_hours, exclude_ids=exclude_entry_ids) if ranking else {}
+    entries_by_id = {int(row["id"]): row for pool in (by_topic, desk_pool) for rows in pool.values() for row in rows}
     save_empty = partial(
         _empty_digest_result, run_key=run_key, target_date=target_date, window_start_ms=ref_ms - 24 * 3_600_000,
         ref_ms=ref_ms, digest_min_score=digest_min_score, digest_repo=digest_repo, markdown_archive=markdown_archive)
     if not entries_by_id:
-        repetition_stats = _repetition_stats(run_key, [], 0, 0)
-        _log_repetition_stats(repetition_stats)
+        _log_repetition_stats(repetition_stats := _repetition_stats(run_key, [], 0, 0))
         return {**await save_empty(), "repetition_stats": repetition_stats}
     morning_stories = await story_repo.list_stories_for_run(f"{target_date}-am") if story_repo is not None else []
-    yesterday_memory = await load_reported_memory(story_repo, target_date, by_topic)
-    yesterday_cutoff_ms = await previous_pm_cutoff_ms(yesterday_memory, digest_repo, target_date)
-    draft = IssueDraft(state_repo, run_key)
-    await draft.load(ref_ms)
-    selected, repetition_stats = _drafted_plan(draft) or await _select_plan(
-        llm_client, target_date, by_topic, morning_stories, min_per_topic=min_per_topic,
-        max_per_topic=max_per_topic, max_total=max_total_stories, ref_ms=ref_ms, run_key=run_key,
-        deep_max_per_topic=deep_max_per_topic, brief_max_per_topic=brief_max_per_topic, deep_max_total=deep_max_total,
-        exclude_ids=exclude_entry_ids, yesterday_memory=yesterday_memory, yesterday_cutoff_ms=yesterday_cutoff_ms)
+    memory = await load_reported_memory(story_repo, target_date, desk_pool or by_topic)
+    await (draft := IssueDraft(state_repo, run_key)).load(ref_ms)
+    selected, repetition_stats, notes, yesterday_memory = await _choose_plan(
+        llm_client, draft=draft, ranking=ranking, desk_pool=desk_pool, by_topic=by_topic, memory=memory,
+        story_repo=story_repo, digest_repo=digest_repo, target_date=target_date, ref_ms=ref_ms, run_key=run_key,
+        morning_stories=morning_stories, min_per_topic=min_per_topic, max_per_topic=max_per_topic,
+        max_total=max_total_stories, deep_max_per_topic=deep_max_per_topic, deep_max_total=deep_max_total,
+        brief_max_per_topic=brief_max_per_topic, exclude_ids=exclude_entry_ids)
     _log_repetition_stats(repetition_stats)
     if not selected:
         quiet = await save_empty(
             reason=repetition_stats.get("quiet_reason") or "候选内容此前都已报道，没有新的进展。",
             candidates=len(entries_by_id))
         return {**quiet, "repetition_stats": repetition_stats}
-    await _save_plan(draft, selected, repetition_stats)
+    await _save_plan(draft, selected, repetition_stats, notes)
     _safe_progress(on_progress)
     resolved_entries = await _load_local_entries(intel_repo, selected, entries_by_id)
     stories, enriched_by_code, enrichment_stats = await _produce_evening_stories(
@@ -388,7 +433,7 @@ async def run_daily_digest(
         run_key=run_key, target_date=target_date, ref_ms=ref_ms, stories=stories, resolved_entries=resolved_entries,
         story_repo=story_repo, digest_repo=digest_repo, markdown_archive=markdown_archive, enrichment_stats=enrichment_stats,
         options=options, llm_client=llm_client, concurrency=concurrency, enriched_by_code=enriched_by_code,
-        raw_repo=raw_repo, phase_deadline_mono=phase_deadline_mono)
+        raw_repo=raw_repo, phase_deadline_mono=phase_deadline_mono, notes=notes)
     await draft.clear()
     return {**result, "repetition_stats": repetition_stats}
 

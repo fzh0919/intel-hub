@@ -40,6 +40,8 @@ flowchart LR
 
 Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
+With the optional editor desk (`pipeline.editor_desk: on`, off by default), one model call groups the reports of the same event and rates them, and code scores, orders and picks the stories. See [ADR 0009](docs/adr/0009-editor-desk-and-ranking.md).
+
 ## Design highlights
 
 1. **Collection costs nothing; the LLM runs on a budget.** Collectors never call the LLM. A token-bucket limiter with daily request and token budgets hard-reserves 20% for briefings and questions, so a busy news day cannot starve the evening digest. [ADR 0001](docs/adr/0001-zero-token-collection-and-budgeted-llm.md)

@@ -4,8 +4,19 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-25
+
+The briefings can now weigh all news against each other: which story matters most, which reports are the same story, and what you have already read. This is off until you set `pipeline.editor_desk: on`; no other upgrade step is needed.
+
 ### Added
 
+- Optional editor desk, `pipeline.editor_desk: on` (default `off`; `off` keeps the old selection unchanged). One model call merges reports of the same event across languages and sections, and rates each event: its effect on the world, on your region (only if `pipeline.ranking.reader_region` is set), on your interests (only if `interests` is set), and whether it is new. Code scores, orders and picks the stories; the model never does. See [ADR 0009](docs/adr/0009-editor-desk-and-ranking.md).
+- Ranking discounts: older reports count less (24 to 48 hours at 0.8, 48 to 72 hours at 0.6), claims, opinions and rumours count less than facts, and the third and later events of one theme count less. Big news is not discounted by theme repetition.
+- `pipeline.ranking` sets the reader region, the interests and the weight of each rating. An empty region or empty interests leaves that rating out, and the other weights are scaled to add up to 100.
+- `/story` shows a rating line for stories chosen by the desk: score, the four ratings, any discount and whether the news is major.
+- If the desk call fails or leaves out more than a fifth of the candidates, the briefing uses the old selection path.
+- With the desk on, a story that an earlier issue reported is left out unless something new happened since.
+- In the evening digest, every report of a printed event is marked as used, so it is not offered again.
 - `lean: left | center | right` labels a source. A story with at least two labelled outlets shows how many of each reported it, e.g. `多源印证（4 家） · 左 2 · 中 1 · 右 1`, and says in one sentence where left and right outlets really differ. The label never affects which stories are selected.
 - Sources in German, French, Spanish, Italian, Japanese, Korean and traditional Chinese: the number check now reads `1,5 Milliarden`, `12 000 personnes`, `1兆5000億円`, `2割` or `3만명`. Before, true statements based on such sources were removed.
 - `outlet_note` says who is behind a source, e.g. `官方媒体`, and is shown next to a story's evidence. It never affects which stories are selected.

@@ -39,6 +39,20 @@ def _folded(title: str, text: Any, limit: int) -> str:
     return f"<b>{title}</b>\n<blockquote expandable>{body}</blockquote>" if body else ""
 
 
+def _desk_line(story: dict[str, Any]) -> str:
+    """Say how the editor desk rated a story; empty for stories written without it."""
+    desk = (story.get("enrichment_stats") or {}).get("desk")
+    if not desk:
+        return ""
+    ratings = " · ".join(
+        f"{label} {_esc(str(desk.get(key, 0)))}"
+        for label, key in (("世界", "world"), ("本地", "reader"), ("兴趣", "interest"), ("新进展", "novelty")))
+    factor = float(desk.get("factor") or 1)
+    discount = f" · 折扣 ×{factor:g}" if factor < 1 else ""
+    major = " · 重大" if desk.get("hot") else ""
+    return f"<i>评分 {float(desk.get('score') or 0):.0f}：{ratings}{discount}{major}</i>"
+
+
 def story_buttons(stories: list[dict[str, Any]]) -> Buttons:
     """One button per briefing item; each stays tied to its own issue."""
     return in_rows(
@@ -103,6 +117,7 @@ class Browser:
             _esc(story.get("facts_text"), 1100),
             _folded("各方说法", story.get("perspectives_text"), 700),
             _folded("社区与专家", story.get("community_text"), 500),
+            _desk_line(story),
             self._sources(story),
         ]
         reference = f"{story['uk_date']} {story['story_code']}"
