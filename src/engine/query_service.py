@@ -7,8 +7,8 @@ import re
 from typing import Any
 
 from src.common.time_utils import now_utc_ms
+from src.common.entity_ids import canonical_entity_id
 from src.config import AliasEntry
-from src.engine.entity_normalizer import normalize_ticker
 from src.storage.db.digest_repo import DigestRepo
 from src.storage.db.entity_repo import EntityRepo
 from src.storage.db.intel_repo import IntelRepo
@@ -52,11 +52,9 @@ class QueryService:
         cleaned = raw_id.strip()
         if not cleaned:
             return None
-        ticker_id = normalize_ticker(cleaned)
-        if not ticker_id:
-            return cleaned.upper()
-        alias_hit = self._alias_lookup.get(cleaned.lower()) or self._alias_lookup.get(ticker_id.lower())
-        return alias_hit.canonical_id.upper() if alias_hit else ticker_id
+        entity_id = canonical_entity_id(cleaned)
+        alias_hit = self._alias_lookup.get(cleaned.lower()) or self._alias_lookup.get(entity_id.lower())
+        return canonical_entity_id(alias_hit.canonical_id) if alias_hit else entity_id or cleaned
 
     async def search_intel(
         self,

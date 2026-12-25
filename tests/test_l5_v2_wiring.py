@@ -124,6 +124,9 @@ class FakeCollectorManager:
 
 
 class FakeDb:
+    async def backup(self, day: str) -> None:
+        _ = day
+
     async def maintenance(self, *, retention_days: int = 90) -> dict[str, int]:
         _ = retention_days
         return {"pruned_rows": 0}

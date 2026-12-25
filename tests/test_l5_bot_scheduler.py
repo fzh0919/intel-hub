@@ -90,6 +90,9 @@ class FakeRawRepo:
 
 
 class FakeDb:
+    async def backup(self, day: str) -> None:
+        _ = day
+
     def __init__(self) -> None:
         self.maintenance_calls: list[int] = []
 

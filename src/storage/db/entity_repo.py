@@ -6,6 +6,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
+from src.common.entity_ids import canonical_entity_id
 from src.common.time_utils import now_utc_ms
 from src.storage.db.core import IntelDatabase
 
@@ -57,7 +58,7 @@ class EntityRepo:
         now_ms: int | None = None,
     ) -> dict[str, Any] | None:
         """Return chronological stance breakdown and entries for a normalized entity."""
-        canon = canonical_id.strip().upper()
+        canon = canonical_entity_id(canonical_id)
         if not canon:
             return None
         ref_ms = now_ms if now_ms is not None else now_utc_ms()

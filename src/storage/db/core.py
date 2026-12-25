@@ -10,6 +10,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from src.common.time_utils import now_utc_ms
+from src.storage.backup import create_daily_backup, create_upgrade_backup
+from src.storage.db.migrations import LATEST_VERSION, current_version, run_migrations
 from src.storage.db.schema import apply_schema, ensure_columns
 
 logger = logging.getLogger(__name__)
@@ -46,10 +48,16 @@ class IntelDatabase:
         )
         wconn.row_factory = sqlite3.Row
         self._configure_write_conn(wconn)
+        try:
+            self._backup_before_upgrade(wconn)
+        except BaseException:
+            wconn.close()
+            raise
         wconn.execute("BEGIN IMMEDIATE")
         try:
             apply_schema(wconn)
             ensure_columns(wconn)
+            run_migrations(wconn)
         except BaseException:
             wconn.execute("ROLLBACK")
             wconn.close()
@@ -65,6 +73,12 @@ class IntelDatabase:
             rconn.row_factory = sqlite3.Row
             self._configure_read_conn(rconn)
             self._read_conn = rconn
+
+    def _backup_before_upgrade(self, conn: sqlite3.Connection) -> None:
+        version = current_version(conn)
+        has_data = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'intel_entries'").fetchone()
+        if not self._is_memory and has_data and version < LATEST_VERSION:
+            create_upgrade_backup(self.db_path, version)
 
     def _configure_write_conn(self, conn: sqlite3.Connection) -> None:
         page_count = conn.execute("PRAGMA page_count").fetchone()[0]
@@ -148,6 +162,12 @@ class IntelDatabase:
             pages = int(row[1]) if row else 0
 
         return {"pruned_rows": pruned_rows, "wal_busy": busy, "wal_pages": pages}
+
+    async def backup(self, day: str) -> Path | None:
+        """Create the daily backup in a worker thread, without blocking reads or writes."""
+        if self._is_memory:
+            return None
+        return await asyncio.to_thread(create_daily_backup, self.db_path, day)
 
     async def db_size_bytes(self) -> int:
         """Return total bytes across main DB file and active WAL/SHM sidecars."""

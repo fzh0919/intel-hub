@@ -6,6 +6,7 @@ import json
 import sqlite3
 from typing import Any
 
+from src.common.entity_ids import canonical_entity_id
 from src.common.schemas import IntelExtractionResult, NormalizedEntity
 from src.common.time_utils import now_utc_ms
 from src.storage.db._fts_query import (
@@ -295,7 +296,7 @@ class IntelRepo:
             sub_parts: list[str] = ["ie.intel_entry_id = e.id"]
             if canonical_id:
                 sub_parts.append("ie.canonical_id = ?")
-                params.append(canonical_id.strip().upper())
+                params.append(canonical_entity_id(canonical_id))
             if entity_type:
                 sub_parts.append("ie.entity_type = ?")
                 params.append(entity_type.strip().upper())

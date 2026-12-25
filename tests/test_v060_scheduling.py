@@ -83,7 +83,7 @@ def _scheduler(repo: FakeRepo, collector: Any = None, **kwargs: Any) -> tuple[Sc
         briefings=briefings,  # type: ignore[arg-type]
         collector_manager=collector or SimpleNamespace(collect_all=AsyncMock(return_value={})),
         digest_repo=repo,
-        db=SimpleNamespace(maintenance=AsyncMock()),
+        db=SimpleNamespace(maintenance=AsyncMock(), backup=AsyncMock()),
         ops_notifier=None,
         settings=SimpleNamespace(RAW_TEXT_RETENTION_DAYS=90, secret_values=lambda: ()),  # type: ignore[arg-type]
         pipeline_config=PipelineConfig(),

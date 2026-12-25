@@ -165,12 +165,16 @@ class Scheduler:
             return
         if (uk_dt.hour, uk_dt.minute) < (self._cfg.prune_hour_uk, self._cfg.prune_minute_uk):
             return
-        await self._run_phase(
-            "maintenance",
-            self._db.maintenance(retention_days=self._settings.RAW_TEXT_RETENTION_DAYS),
-            _MAINTENANCE_PHASE_TIMEOUT_SEC,
-        )
         self._last_maint_date = uk_date
+        # A failed backup must be reported, but pruning still has to happen.
+        try:
+            await self._run_phase("maintenance", self._db.backup(uk_date), _MAINTENANCE_PHASE_TIMEOUT_SEC)
+        finally:
+            await self._run_phase(
+                "maintenance",
+                self._db.maintenance(retention_days=self._settings.RAW_TEXT_RETENTION_DAYS),
+                _MAINTENANCE_PHASE_TIMEOUT_SEC,
+            )
 
     async def run_briefing_tick(self, now_ms: int | None = None) -> None:
         """Produce whichever briefing is due; one failing job never blocks the next."""
