@@ -4,6 +4,12 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
+### Fixed
+
+- An evening or morning briefing that was interrupted while running on its fallback plan could, on the retry, print one story's text and links under another story. Parts saved without their plan are now dropped.
+- The number check removed true statements when a source wrote the number another way: `25-basis-point`, `quarter-point`, `12 points`, `two dozen`, `half a million`, `a trillion`, `seven in ten`, `a fifth`, `5pc`. Centuries (`20 世纪 60 年代`) and words such as `27 成员国` are no longer taken for quantities.
+- `python -m src.doctor` reported a working model as broken when `LLM_SESSION_HEADER` is set.
+
 ## [0.9.0] - Unreleased
 
 A release about you: what you follow, when you read, which sections you get, and what to do when something breaks.
@@ -27,7 +33,8 @@ A release about you: what you follow, when you read, which sections you get, and
 
 ### Upgrade
 
-- No manual step: a 0.5.1 database and `config.yaml` start as they are, and 0.5.1 can open the database again.
+- Delete an old `topics:` list of plain names (`- headlines`) from `config.yaml` before you start: earlier versions ignored it, 0.9.0 refuses it. The four built-in sections stay.
+- Otherwise no manual step: a 0.5.1 database and `config.yaml` start as they are, and 0.5.1 can open the database again.
 - Schedules stay at UK time until you set `time_zone`. When you change it, change the hours too if the briefing should arrive at the same moment.
 - Weekly reviews stored before this release have no outlook to check, so the first new one skips that part.
 
