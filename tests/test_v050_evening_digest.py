@@ -16,6 +16,7 @@ from src.common.text_norm import scrub_untrusted_tags
 from src.pipeline.briefing_prompts import (
     build_evening_selection_prompts, build_story_dossier_prompts,
 )
+from src.pipeline.drafts import IssueDraft
 from src.pipeline.digest_synthesizer import (
     _load_candidate_pool, _run_dossiers, _split_and_code, run_daily_digest,
 )
@@ -196,7 +197,7 @@ class DossierPriorContextTests(unittest.IsolatedAsyncioTestCase):
             llm_client=LLM(), target_date="2026-12-19", items=[item],
             entries_by_id={1: _entry(1, "finance")}, enriched_by_index={0: {}},
             morning_stories=[], concurrency=1, on_progress=None, ref_ms=NOW_MS,
-            story_repo=repo, yesterday_memory=memory)
+            story_repo=repo, yesterday_memory=memory, draft=IssueDraft(None, "test"))
         self.assertEqual(len(result), 1)
         return calls[0]["user_prompt"]
 

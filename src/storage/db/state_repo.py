@@ -27,6 +27,19 @@ class StateRepo:
                 (key, value, now_utc_ms()),
             )
 
+    async def get_prefix(self, prefix: str) -> dict[str, tuple[str, int]]:
+        """Return value and update time of every key that starts with the prefix."""
+        async with self.db.read_conn() as conn:
+            rows = conn.execute(
+                "SELECT key, value, updated_at_ms FROM app_state WHERE substr(key, 1, ?) = ?",
+                (len(prefix), prefix)).fetchall()
+        return {str(row["key"]): (str(row["value"]), int(row["updated_at_ms"])) for row in rows}
+
+    async def delete_prefix(self, prefix: str) -> None:
+        """Forget every key that starts with the prefix."""
+        async with self.db.write_tx() as conn:
+            conn.execute("DELETE FROM app_state WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))
+
     async def load_validators(self, source_id: str, url: str) -> tuple[str | None, str | None]:
         """Return (etag, last_modified) for a source, ignoring values saved for another URL."""
         async with self.db.read_conn() as conn:

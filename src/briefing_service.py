@@ -48,6 +48,7 @@ class BriefingService:
         story_repo: Any | None = None,
         web_search: Any | None = None,
         raw_repo: Any | None = None,
+        state_repo: Any | None = None,
         excluded_source_ids: tuple[str, ...] = (),
         on_progress: Callable[[], None] | None = None,
         now_ms_fn: Callable[[], int] = now_utc_ms,
@@ -65,6 +66,7 @@ class BriefingService:
         self._story_repo = story_repo
         self._web_search = web_search
         self._raw_repo = raw_repo
+        self._state_repo = state_repo
         self._excluded_source_ids = tuple(excluded_source_ids)
         self._on_progress = on_progress
         self._now_ms_fn = now_ms_fn
@@ -161,6 +163,7 @@ class BriefingService:
             "html_bilingual_enabled": cfg.html_bilingual_enabled,
             "fonts_dir": self._settings.INTEL_FONTS_DIR,
             "phase_deadline_mono": deadline,
+            "state_repo": self._state_repo,
             **overrides,
         }
         if edition == "am":
@@ -194,6 +197,7 @@ class BriefingService:
                 digest_repo=PreviewDigestRepo(self._digest_repo, uk_date),
                 story_repo=PreviewStoryRepo(self._story_repo) if self._story_repo is not None else None,
                 markdown_archive=MarkdownArchive(self._settings.INTEL_ARCHIVE_DIR / "preview"),
+                state_repo=None,
             )
             res["preview"] = True
             res["telegram_sent"] = await self._send(

@@ -198,6 +198,7 @@ class IntelHubApp:
             story_repo=self.story_repo,
             web_search=self.web_search,
             raw_repo=self.raw_repo,
+            state_repo=self.state_repo,
             excluded_source_ids=app_config.digest_excluded_source_ids(),
             on_progress=lambda: self.liveness.beat("briefing"),
         )

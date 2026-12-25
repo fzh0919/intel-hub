@@ -20,6 +20,8 @@ from src.pipeline.briefing_html import (
 from src.pipeline.digest_synthesizer import (
     TOPIC_LABELS, _normalize_run_key, _resume_existing_digest,
 )
+from src.pipeline.drafts import IssueDraft
+from src.storage.db.state_repo import StateRepo
 from src.pipeline.evening_briefs import _safe_progress, _truncate_sentence
 from src.pipeline.evidence import review_story, supported_text
 from src.pipeline.llm_client import LLMClient, SchemaValidationError, TransientLLMError
@@ -208,7 +210,7 @@ async def _synthesize_sections(
     *, llm_client: LLMClient, target_date: str, run_key: str,
     plan_by_topic: dict[str, list[dict[str, Any]]],
     entries_by_id: dict[int, dict[str, Any]], web_context: list[dict[str, Any]],
-    ref_ms: int, concurrency: int, on_progress: Callable[[], None] | None,
+    ref_ms: int, concurrency: int, on_progress: Callable[[], None] | None, draft: IssueDraft,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     active = [(topic, plan_by_topic[topic]) for topic in ACTIVE_TOPICS if plan_by_topic.get(topic)]
     semaphore = asyncio.Semaphore(max(1, int(concurrency)))
@@ -217,12 +219,16 @@ async def _synthesize_sections(
 
     async def run_one(topic: str, stories: list[dict[str, Any]]) -> None:
         async with semaphore:
+            results[topic] = draft.part(f"section:{topic}")
+            if results[topic] is not None:
+                return
             try:
                 results[topic] = await _synthesize_topic(
                     llm_client=llm_client, target_date=target_date, topic=topic,
                     plan_stories=stories, entries_by_id=entries_by_id,
                     web_context=web_context, ref_ms=ref_ms,
                     on_progress=on_progress, run_key=run_key)
+                await draft.save(f"section:{topic}", results[topic])
             except _TRANSIENT_FAILURES + (SchemaValidationError,) as exc:
                 failures[topic] = exc
                 logger.warning("Morning topic '%s' degraded (%s): %s", topic, type(exc).__name__, exc)
@@ -347,13 +353,17 @@ async def _empty_morning_with_meta(
 
 
 async def _prepare_plan(
-    *, llm_client: LLMClient, run_key: str, target_date: str, intel_repo: Any,
+    *, draft: IssueDraft, llm_client: LLMClient, run_key: str, target_date: str, intel_repo: Any,
     story_repo: Any, by_topic: dict[str, list[dict[str, Any]]],
     max_total_stories: int, ref_ms: int,
 ) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
     by_topic = await _hydrate_by_topic(intel_repo, by_topic)
     entries_by_id = {int(row["id"]): row for rows in by_topic.values() for row in rows}
     memory = await load_reported_memory(story_repo, target_date, by_topic, suffixes=("pm", "am"))
+    outcome: dict[str, Any] | None = draft.part("plan")
+    if outcome is not None:
+        await _load_missing_entries(intel_repo, outcome, entries_by_id)
+        return entries_by_id, outcome
     outcome = await build_morning_plan(
         llm_client=llm_client, run_key=run_key, target_date=target_date,
         by_topic=by_topic, memory=memory, max_total_stories=max_total_stories, now_ms=ref_ms)
@@ -361,17 +371,20 @@ async def _prepare_plan(
         topic: [continue_storyline(story, memory, entries_by_id) for story in stories]
         for topic, stories in (outcome.get("by_topic") or {}).items()}
     outcome["memory_facts"] = {row.get("ref"): row.get("facts_text") for row in memory}
-    await _add_related_entries(intel_repo, outcome, entries_by_id)
+    for stories in outcome["by_topic"].values():
+        for story in stories:
+            story["entry_ids"] = with_related(story["entry_ids"], entries_by_id)
+    await _load_missing_entries(intel_repo, outcome, entries_by_id)
+    if not outcome.get("planner_fallback"):
+        await draft.save("plan", outcome)
     return entries_by_id, outcome
 
 
-async def _add_related_entries(
+async def _load_missing_entries(
     intel_repo: Any, outcome: dict[str, Any], entries_by_id: dict[int, dict[str, Any]]
 ) -> None:
-    """Give each planned story the other reports of its event."""
+    """Load planned entries that are not among the candidates."""
     stories = [story for rows in (outcome.get("by_topic") or {}).values() for story in rows]
-    for story in stories:
-        story["entry_ids"] = with_related(story["entry_ids"], entries_by_id)
     missing = [entry_id for story in stories for entry_id in story["entry_ids"] if entry_id not in entries_by_id]
     if missing:
         entries_by_id.update({int(row["id"]): row for row in await intel_repo.get_entries_with_raw(missing)})
@@ -402,7 +415,7 @@ async def run_morning_brief(
     exclude_source_ids: tuple[str, ...] = (),
     html_briefing_enabled: bool = True, html_embed_fonts: bool = True,
     fonts_dir: Path | None = None, raw_repo: Any | None = None,
-    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None,
+    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None,
 ) -> dict[str, Any]:
     """Run the 07:15 UK Morning Brief without stamping intel_entries.digest_id."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
@@ -424,8 +437,10 @@ async def run_morning_brief(
         _log_repetition_stats(stats)
         return await _empty_morning_with_meta(
             **empty_kwargs, planner_fallback=False, stats=stats)
+    draft = IssueDraft(state_repo, run_key)
+    await draft.load(ref_ms)
     entries_by_id, outcome = await _prepare_plan(
-        llm_client=llm_client, run_key=run_key, target_date=target_date,
+        draft=draft, llm_client=llm_client, run_key=run_key, target_date=target_date,
         intel_repo=intel_repo, story_repo=story_repo, by_topic=by_topic,
         max_total_stories=max_total_stories, ref_ms=ref_ms)
     planner_fallback = bool(outcome.get("planner_fallback"))
@@ -443,7 +458,7 @@ async def run_morning_brief(
         llm_client=llm_client, target_date=target_date, run_key=run_key,
         plan_by_topic=plan_by_topic, entries_by_id=entries_by_id,
         web_context=web_context, ref_ms=ref_ms, concurrency=concurrency,
-        on_progress=on_progress)
+        on_progress=on_progress, draft=draft)
     await _review_sections(sections, entries_by_id, web_context, outcome["memory_facts"], degraded_topics)
     result = await _finalize_morning(
         run_key=run_key, target_date=target_date, sections=sections, entries_by_id=entries_by_id,
@@ -453,4 +468,5 @@ async def run_morning_brief(
         html_embed_fonts=html_embed_fonts, fonts_dir=fonts_dir, raw_repo=raw_repo,
         llm_client=llm_client, concurrency=concurrency,
         html_bilingual_enabled=html_bilingual_enabled, phase_deadline_mono=phase_deadline_mono)
+    await draft.clear()
     return _attach_plan_meta(result, planner_fallback, stats)

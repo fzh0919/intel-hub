@@ -161,6 +161,8 @@ class IntelDatabase:
         ts_ms = now_ms if now_ms is not None else now_utc_ms()
         async with self.write_tx() as conn:
             conn.execute("DELETE FROM text_fingerprints WHERE created_at_ms < ?", (ts_ms - _FINGERPRINT_DAYS * 86_400_000,))
+            conn.execute(
+                "DELETE FROM app_state WHERE key LIKE 'draft:%' AND updated_at_ms < ?", (ts_ms - 86_400_000,))
         if retention_days > 0:
             cutoff_ms = ts_ms - retention_days * 86_400_000
             cited_cutoff_ms = ts_ms - max(retention_days, _CITED_TEXT_DAYS) * 86_400_000

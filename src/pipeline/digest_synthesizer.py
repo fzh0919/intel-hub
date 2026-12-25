@@ -16,6 +16,7 @@ from src.pipeline.briefing_html import (
     safe_http_url, split_telegram_html, strip_html_tags,
 )
 from src.pipeline.briefing_prompts import build_evening_selection_prompts, build_story_dossier_prompts
+from src.pipeline.drafts import IssueDraft
 from src.pipeline.evening_briefs import (
     _LLM_FAILURES, _deterministic_item, _safe_progress, _story_links,
     normalize_plan, run_briefs,
@@ -28,6 +29,7 @@ from src.pipeline.evidence import review_story
 from src.pipeline.llm_client import LLMClient
 from src.pipeline.photo_curator import curate_evening_photos
 from src.pipeline.story_enricher import enrich_evening_stories
+from src.storage.db.state_repo import StateRepo
 from src.pipeline.story_repetition import (
     continue_storyline, dedupe_in_run, filter_repeats, load_reported_memory, previous_pm_cutoff_ms, validate_follow_ups,
 )
@@ -140,7 +142,7 @@ async def _story_dossier(
     return {"headline": dossier.headline, "verified_facts": dossier.verified_facts,
             "perspectives": dossier.perspectives, "community_and_experts": dossier.community_and_experts,
             "storyline_key": item.storyline_key or dossier.storyline_key,
-            "visual_blocks": dossier.visual_blocks}
+            "visual_blocks": dossier.visual_blocks.model_dump() if dossier.visual_blocks else None}
 
 def _morning_context(item: EveningStoryPlanItem, morning_stories: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not item.upgraded_from_morning:
@@ -155,22 +157,27 @@ async def _run_dossiers(
     entries_by_id: dict[int, dict[str, Any]], enriched_by_index: dict[int, dict[str, list[dict[str, Any]]]],
     morning_stories: list[dict[str, Any]], concurrency: int,
     on_progress: Callable[[], None] | None, ref_ms: int,
-    story_repo: Any | None = None, yesterday_memory: list[dict[str, Any]] | None = None,
+    story_repo: Any | None = None, yesterday_memory: list[dict[str, Any]] | None = None, draft: IssueDraft,
 ) -> list[dict[str, Any]]:
     semaphore = asyncio.Semaphore(max(1, int(concurrency)))
     results: list[dict[str, Any] | None] = [None] * len(items)
 
     async def run_one(index: int, item: EveningStoryPlanItem) -> None:
         async with semaphore:
+            results[index] = draft.part(f"deep:{index}")
+            if results[index] is not None:
+                return
             prior = await _prior_story_context(
                 item, story_repo=story_repo, memory=yesterday_memory or [])
-            results[index] = await _story_dossier(
+            fields = results[index] = await _story_dossier(
                 llm_client=llm_client, target_date=target_date, item=item,
                 local_entries=[entries_by_id[i] for i in item.entry_ids if i in entries_by_id],
                 enriched=enriched_by_index.get(index) or {},
                 morning_context=_morning_context(item, morning_stories), ref_ms=ref_ms,
                 prior_story=prior,
             )
+            if not fields.get("degraded"):
+                await draft.save(f"deep:{index}", fields)
             _safe_progress(on_progress)
 
     async with asyncio.TaskGroup() as group:
@@ -391,32 +398,45 @@ async def _produce_evening_stories(
     *, llm_client: LLMClient, target_date: str, selected: list[EveningStoryPlanItem],
     resolved_entries: dict[int, dict[str, Any]], web_search: Any | None, tavily_budget: int,
     concurrency: int, on_progress: Callable[[], None] | None,
-    morning_stories: list[dict[str, Any]], ref_ms: int,
+    morning_stories: list[dict[str, Any]], ref_ms: int, draft: IssueDraft,
     story_repo: Any | None = None, yesterday_memory: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, list[dict[str, Any]]]], dict[str, Any]]:
     """Deep path (enrich + dossiers) first, then briefs serially; only deep carries enrichment."""
     deep_items = [i for i in selected if str(getattr(i, "tier", "deep") or "deep") != "brief"]
     brief_items = [i for i in selected if str(getattr(i, "tier", "deep") or "deep") == "brief"]
-    enriched, enrichment_stats = await enrich_evening_stories(
-        web_search=web_search, plan_items=deep_items, max_total_calls=tavily_budget,
-        concurrency=concurrency, on_progress=on_progress)
+    web = draft.part("web")
+    if web is None:
+        enriched, enrichment_stats = await enrich_evening_stories(
+            web_search=web_search, plan_items=deep_items, max_total_calls=tavily_budget,
+            concurrency=concurrency, on_progress=on_progress)
+        await draft.save("web", [enriched, enrichment_stats])
+    else:
+        enriched = {int(index): buckets for index, buckets in web[0].items()}
+        per_story = {int(index): stats for index, stats in (web[1].get("per_story") or {}).items()}
+        enrichment_stats = {**web[1], "per_story": per_story}
     dossiers = await _run_dossiers(
         llm_client=llm_client, target_date=target_date, items=deep_items, entries_by_id=resolved_entries,
         enriched_by_index=enriched, morning_stories=morning_stories, concurrency=concurrency,
-        on_progress=on_progress, ref_ms=ref_ms, story_repo=story_repo, yesterday_memory=yesterday_memory)
+        on_progress=on_progress, ref_ms=ref_ms, story_repo=story_repo, yesterday_memory=yesterday_memory,
+        draft=draft)
     if len(dossiers) != len(deep_items):
         raise RuntimeError(f"Evening dossier count mismatch: {len(dossiers)}/{len(deep_items)}")
     deep_stories = _build_stories(deep_items, dossiers, resolved_entries, enriched, enrichment_stats)
     brief_stories = await run_briefs(
         llm_client=llm_client, target_date=target_date, items=brief_items,
         entries_by_id=resolved_entries, concurrency=concurrency,
-        on_progress=on_progress, ref_ms=ref_ms)
+        on_progress=on_progress, ref_ms=ref_ms, draft=draft)
     brief_fallbacks = [bool((s.get("enrichment_stats") or {}).get("brief_fallback")) for s in brief_stories]
     enrichment_stats = {**enrichment_stats, "brief_total": len(brief_stories),
                         "brief_fallback_total": sum(brief_fallbacks)}
     stories, enriched_by_code = _split_and_code(deep_stories, brief_stories, enriched)
     await _review_stories(stories, resolved_entries, enriched_by_code, [*morning_stories, *(yesterday_memory or [])])
     return stories, enriched_by_code, enrichment_stats
+
+
+def _drafted_plan(draft: IssueDraft) -> tuple[list[EveningStoryPlanItem], dict[str, Any]] | None:
+    plan = draft.part("plan")
+    return ([EveningStoryPlanItem.model_validate(item) for item in plan[0]], plan[1]) if plan else None
 
 
 async def run_daily_digest(
@@ -431,7 +451,7 @@ async def run_daily_digest(
     fonts_dir: Path | None = None, raw_repo: Any | None = None, deep_max_per_topic: int | None = None,
     brief_max_per_topic: int | None = None, deep_max_total: int | None = None, exclude_entry_ids: Any = (),
     source_soft_cap: int | None = None, candidate_max_age_hours: int = 72,
-    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None,
+    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None,
 ) -> dict[str, Any]:
     """Run the 20:00 UK Evening Deep Digest with crash-safe 2-phase commit."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
@@ -460,7 +480,9 @@ async def run_daily_digest(
     morning_stories = await story_repo.list_stories_for_run(f"{target_date}-am") if story_repo is not None else []
     yesterday_memory = await load_reported_memory(story_repo, target_date, by_topic)
     yesterday_cutoff_ms = await previous_pm_cutoff_ms(yesterday_memory, digest_repo, target_date)
-    selected, repetition_stats = await _select_plan(
+    draft = IssueDraft(state_repo, run_key)
+    await draft.load(ref_ms)
+    selected, repetition_stats = _drafted_plan(draft) or await _select_plan(
         llm_client, target_date, by_topic, morning_stories, min_per_topic=min_per_topic,
         max_per_topic=max_per_topic, max_total=max_total_stories, ref_ms=ref_ms,
         deep_max_per_topic=deep_max_per_topic, brief_max_per_topic=brief_max_per_topic,
@@ -474,18 +496,22 @@ async def run_daily_digest(
             reason=repetition_stats.get("quiet_reason") or "候选内容此前都已报道，没有新的进展。",
             candidates=len(entries_by_id))
         return {**quiet, "repetition_stats": repetition_stats}
+    if not any(item.rule_only for item in selected):
+        await draft.save("plan", [[item.model_dump() for item in selected], repetition_stats])
     _safe_progress(on_progress)
     resolved_entries = await _load_local_entries(intel_repo, selected, entries_by_id)
     stories, enriched_by_code, enrichment_stats = await _produce_evening_stories(
         llm_client=llm_client, target_date=target_date, selected=selected, resolved_entries=resolved_entries,
         web_search=web_search, tavily_budget=tavily_budget, concurrency=concurrency, on_progress=on_progress,
-        morning_stories=morning_stories, ref_ms=ref_ms, story_repo=story_repo, yesterday_memory=yesterday_memory)
+        morning_stories=morning_stories, ref_ms=ref_ms, draft=draft, story_repo=story_repo,
+        yesterday_memory=yesterday_memory)
     result = await _finalize_evening(
         run_key=run_key, target_date=target_date, ref_ms=ref_ms, stories=stories, resolved_entries=resolved_entries,
         story_repo=story_repo, digest_repo=digest_repo, markdown_archive=markdown_archive, enrichment_stats=enrichment_stats,
         html_briefing_enabled=html_briefing_enabled, html_embed_fonts=html_embed_fonts,
         html_evening_images_enabled=html_evening_images_enabled, html_evening_max_photos=html_evening_max_photos,
         llm_client=llm_client, concurrency=concurrency, enriched_by_code=enriched_by_code, fonts_dir=fonts_dir, raw_repo=raw_repo, html_bilingual_enabled=html_bilingual_enabled, phase_deadline_mono=phase_deadline_mono)
+    await draft.clear()
     result["repetition_stats"] = repetition_stats
     return result
 

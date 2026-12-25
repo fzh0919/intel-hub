@@ -9,6 +9,7 @@ from typing import Any
 
 from src.common.schemas import ACTIVE_TOPICS, BriefStorySummary, EveningStoryPlanItem
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
+from src.pipeline.drafts import IssueDraft
 from src.pipeline.briefing_packing import build_brief_story_prompts
 from src.pipeline.html_blocks import safe_http_url
 from src.pipeline.llm_client import SchemaValidationError, TransientLLMError
@@ -419,7 +420,7 @@ async def run_briefs(
     *, llm_client: Any, target_date: str, items: list[Any],
     entries_by_id: dict[int, dict[str, Any]] | None = None, concurrency: int = 3,
     on_progress: Callable[[], None] | None = None, ref_ms: int = 0,
-    resolved_entries: dict[int, dict[str, Any]] | None = None,
+    resolved_entries: dict[int, dict[str, Any]] | None = None, draft: IssueDraft | None = None,
 ) -> list[dict[str, Any]]:
     """Run brief condensation concurrently; rule-only items never touch the LLM."""
     source = entries_by_id if entries_by_id is not None else (resolved_entries or {})
@@ -428,10 +429,15 @@ async def run_briefs(
 
     async def run_one(index: int, item: Any) -> None:
         async with semaphore:
+            results[index] = draft.part(f"brief:{index}") if draft else None
+            if results[index] is not None:
+                return
             local = [source[i] for i in (_item_field(item, "entry_ids", []) or []) if i in source]
-            results[index] = await brief_one(
+            story = results[index] = await brief_one(
                 llm_client=llm_client, target_date=target_date, item=item,
                 local_entries=local, ref_ms=ref_ms)
+            if draft and not story["enrichment_stats"]["brief_fallback"]:
+                await draft.save(f"brief:{index}", story)
             _safe_progress(on_progress)
 
     async with asyncio.TaskGroup() as group:
