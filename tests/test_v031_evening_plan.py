@@ -12,8 +12,6 @@ from src.common.schemas import EveningStoryPlanItem
 from src.common.topics import ACTIVE_TOPICS
 from src.config import AppConfig, PipelineConfig
 from src.pipeline.evening_briefs import normalize_plan
-from src.pipeline.morning_digest import _truncate_sentence  # noqa: F401  (re-export guard)
-from src.pipeline.digest_synthesizer import _safe_progress  # noqa: F401
 from src.pipeline.story_repetition import filter_repeats, load_reported_memory
 
 

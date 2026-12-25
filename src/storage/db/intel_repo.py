@@ -6,89 +6,12 @@ import json
 import sqlite3
 from typing import Any
 
-from src.common.entity_ids import canonical_entity_id
 from src.common.schemas import IntelExtractionResult, NormalizedEntity
 from src.common.time_utils import now_utc_ms
 from src.storage.db._ask_search import search_entries, search_overlap
-from src.storage.db._fts_query import (
-    _append_like_clauses,
-    _quote_fts_term,
-    _split_query_tokens,
-)
+from src.storage.db._entry_query import build_entry_query
+from src.storage.db._entry_rows import _build_entities_text, _dedup_entities, _hydrate_entry, _load_entities_map
 from src.storage.db.core import IntelDatabase
-
-
-def _build_entities_text(entities: list[NormalizedEntity]) -> str:
-    seen: list[str] = []
-    for ent in entities:
-        for val in (ent.canonical_id, ent.display_name):
-            if val and val not in seen:
-                seen.append(val)
-    return " ".join(seen)
-
-
-def _dedup_entities(entities: list[NormalizedEntity]) -> list[NormalizedEntity]:
-    best: dict[tuple[str, str], NormalizedEntity] = {}
-    for ent in entities:
-        key = (ent.entity_type, ent.canonical_id)
-        prev = best.get(key)
-        if prev is None or ent.confidence > prev.confidence:
-            best[key] = ent
-    return list(best.values())
-
-
-def _hydrate_entry(row: sqlite3.Row, entities: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
-        "id": int(row["id"]),
-        "raw_item_id": int(row["raw_item_id"]),
-        "topic": row["topic"],
-        "importance_score": int(row["importance_score"]),
-        "stance": row["stance"],
-        "title_zh": row["title_zh"],
-        "summary_zh": row["summary_zh"],
-        "key_claims": json.loads(row["key_claims_json"]),
-        "catalysts": json.loads(row["catalysts_json"]),
-        "quotes": json.loads(row["quotes_json"]),
-        "entities_text": row["entities_text"],
-        "story_cluster_key": row["story_cluster_key"],
-        "model_name": row["model_name"],
-        "prompt_version": row["prompt_version"],
-        "digest_id": row["digest_id"],
-        "reprint_of": row["reprint_of"],
-        "source_type": row["source_type"],
-        "source_id": row["source_id"],
-        "author": row["author"],
-        "url": row["url"],
-        "published_at_ms": int(row["published_at_ms"]),
-        "published_at_estimated": bool(row["published_at_estimated"]),
-        "extracted_at_ms": int(row["extracted_at_ms"]),
-        "entities": entities,
-    }
-
-
-def _load_entities_map(conn: sqlite3.Connection, entry_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
-    if not entry_ids:
-        return {}
-    placeholders = ",".join("?" for _ in entry_ids)
-    rows = conn.execute(
-        f"""
-        SELECT intel_entry_id, entity_type, canonical_id, display_name, sentiment, confidence
-        FROM item_entities
-        WHERE intel_entry_id IN ({placeholders})
-        ORDER BY confidence DESC, canonical_id ASC
-        """,
-        entry_ids,
-    ).fetchall()
-    result: dict[int, list[dict[str, Any]]] = {eid: [] for eid in entry_ids}
-    for row in rows:
-        result[int(row["intel_entry_id"])].append({
-            "entity_type": row["entity_type"],
-            "canonical_id": row["canonical_id"],
-            "display_name": row["display_name"],
-            "sentiment": row["sentiment"],
-            "confidence": float(row["confidence"]),
-        })
-    return result
 
 
 class IntelRepo:
@@ -237,31 +160,10 @@ class IntelRepo:
 
         With ``before_id`` the entries come in the order they were added, newest first, below that id.
         """
-        fts_terms, short_terms = _split_query_tokens(q or "")
-        from_clause = (
-            "FROM intel_fts JOIN intel_entries e ON e.id = intel_fts.rowid "
-            "JOIN raw_items r ON r.id = e.raw_item_id"
-            if fts_terms
-            else "FROM intel_entries e JOIN raw_items r ON r.id = e.raw_item_id"
+        from_clause, where_sql, order_sql, params = build_entry_query(
+            q, min_score=min_score, topic=topic, canonical_id=canonical_id, entity_type=entity_type,
+            since_ms=since_ms, until_ms=until_ms, before_id=before_id,
         )
-        where_parts: list[str] = ["e.importance_score >= ?"]
-        params: list[Any] = [min_score]
-
-        if fts_terms:
-            where_parts.append("intel_fts MATCH ?")
-            params.append(" ".join(_quote_fts_term(t) for t in fts_terms))
-        _append_like_clauses(short_terms, where_parts, params)
-
-        self._append_structured_filters(
-            where_parts, params, topic=topic, canonical_id=canonical_id,
-            entity_type=entity_type, since_ms=since_ms, until_ms=until_ms,
-        )
-        where_sql = " AND ".join(where_parts)
-        order_sql = "bm25(intel_fts, 2.0, 1.5, 1.0, 1.5) ASC, e.published_at_ms DESC" if fts_terms else "e.published_at_ms DESC"
-
-        if before_id is not None:
-            where_sql, order_sql = f"{where_sql} AND e.id < ?", "e.id DESC"
-            params.append(before_id)
 
         def _query(conn: sqlite3.Connection) -> tuple[int, list[dict]]:
             total_row = conn.execute(f"SELECT COUNT(*) AS cnt {from_clause} WHERE {where_sql}", params).fetchone()
@@ -280,36 +182,6 @@ class IntelRepo:
             return total, [_hydrate_entry(row, entities_map.get(int(row["id"]), [])) for row in rows]
 
         return await self.db.run_read(_query)
-
-    def _append_structured_filters(
-        self,
-        where_parts: list[str],
-        params: list[Any],
-        *,
-        topic: str | None,
-        canonical_id: str | None,
-        entity_type: str | None,
-        since_ms: int | None,
-        until_ms: int | None,
-    ) -> None:
-        if topic:
-            where_parts.append("e.topic = ?")
-            params.append(topic)
-        if since_ms is not None:
-            where_parts.append("e.published_at_ms >= ?")
-            params.append(since_ms)
-        if until_ms is not None:
-            where_parts.append("e.published_at_ms <= ?")
-            params.append(until_ms)
-        if canonical_id or entity_type:
-            sub_parts: list[str] = ["ie.intel_entry_id = e.id"]
-            if canonical_id:
-                sub_parts.append("ie.canonical_id = ?")
-                params.append(canonical_entity_id(canonical_id))
-            if entity_type:
-                sub_parts.append("ie.entity_type = ?")
-                params.append(entity_type.strip().upper())
-            where_parts.append(f"EXISTS (SELECT 1 FROM item_entities ie WHERE {' AND '.join(sub_parts)})")
 
     async def search_fts_or_like(
         self, query: str, limit: int = 30, *, since_ms: int | None = None, until_ms: int | None = None

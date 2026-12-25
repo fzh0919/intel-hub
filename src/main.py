@@ -138,9 +138,6 @@ class IntelHubApp:
         async def _collector_notify(severity: str, title: str, message: str) -> None:
             await self.ops_notifier.send(message, severity=severity, title=title, alert_key=title)  # type: ignore[arg-type]
 
-        async def _worker_alert(severity: str, message: str) -> None:
-            await self.ops_notifier.send(message, severity=severity, alert_key="worker_failed_ceiling")  # type: ignore[arg-type]
-
         async def _model_switch(notice: str) -> None:
             await self.ops_notifier.send(notice, severity="WARN", title="模型端点切换", alert_key=notice[:20])
 
@@ -173,7 +170,15 @@ class IntelHubApp:
             monthly_limit_per_key=settings.TAVILY_MONTHLY_KEY_LIMIT,
             secrets=secrets,
         )
-        self.worker = BackgroundWorker(
+        self.worker = self._build_worker(settings, app_config, secrets)
+
+    def _build_worker(
+        self, settings: EnvSettings, app_config: AppConfig, secrets: tuple[str, ...]
+    ) -> BackgroundWorker:
+        async def _worker_alert(severity: str, message: str) -> None:
+            await self.ops_notifier.send(message, severity=severity, alert_key="worker_failed_ceiling")  # type: ignore[arg-type]
+
+        return BackgroundWorker(
             raw_repo=self.raw_repo,
             intel_repo=self.intel_repo,
             entity_normalizer=self.entity_normalizer,

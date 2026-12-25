@@ -21,7 +21,8 @@ from src.common.schemas import (
 from src.pipeline.briefing_prompts import build_evening_selection_prompts, build_story_dossier_prompts
 from src.pipeline.digest_synthesizer import _story_links, run_daily_digest
 from src.pipeline.llm_client import SchemaValidationError, TransientLLMError
-from src.pipeline.morning_digest import _truncate_sentence, run_morning_brief
+from src.pipeline.evening_briefs import _truncate_sentence
+from src.pipeline.morning_digest import run_morning_brief
 
 NOW_MS = 1_796_567_520_000
 MORNING_KEY = "2026-12-07-am"

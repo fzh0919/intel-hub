@@ -14,6 +14,7 @@ from src.pipeline.briefing_packing import (  # noqa: F401  (re-exported for call
     reader_rules, _pack_entries, _pack_entries_fair, _safe, _uk, build_brief_story_prompts,
 )
 from src.pipeline.prompts import _READABLE_ZH_STYLE, THIN_EVIDENCE_RULE, THIN_EVIDENCE_SCHEMA, _system_guard
+
 PLAIN_READABLE_ZH_STYLE = _READABLE_ZH_STYLE
 _FILLER_BAN = (
     "NEVER begin any summary or paragraph with formulaic fillers like '结论先行：', '结论先说：', "
@@ -226,22 +227,8 @@ def build_morning_topic_prompts(
     return system, user
 
 
-def build_evening_selection_prompts(
-    *,
-    uk_date: str,
-    by_topic: dict[str, list[dict[str, Any]]],
-    morning_stories: list[dict[str, Any]],
-    min_per_topic: int = 2,
-    max_per_topic: int = 3,
-    brief_max_per_topic: int = 3,
-    max_total: int = 12,
-    yesterday_stories: list[dict[str, Any]] | None = None,
-    now_ms: int | None = None,
-) -> tuple[str, str]:
-    """Build the Evening Digest story-selection and search-query plan prompts."""
-    nonce = secrets.token_hex(6)
-    blocks = _pack_entries_fair(by_topic, budget=110_000, limit_per_topic=36, summary_chars=280)
-    morning = [
+def _selection_morning_rows(morning_stories: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
         {
             "story_code": _safe(row.get("story_code"), 12),
             "topic": row.get("topic") or TOPIC_FALLBACK,
@@ -252,8 +239,11 @@ def build_evening_selection_prompts(
         }
         for row in morning_stories[:20]
     ]
+
+
+def _selection_memory_rows(yesterday_stories: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     # What the last two weeks reported: <=60 rows, facts capped at 200 chars, plus entities.
-    yesterday = [
+    return [
         {
             "ref": _safe(row.get("ref"), 60),
             "topic": row.get("topic") or TOPIC_FALLBACK,
@@ -264,22 +254,11 @@ def build_evening_selection_prompts(
         }
         for row in (yesterday_stories or [])[:60]
     ]
-    payload = {
-        "uk_date": uk_date, "unassigned_by_topic": blocks,
-        "morning_stories": morning, "yesterday_stories": yesterday,
-    }
-    wrapped, _ = wrap_untrusted(json.dumps(payload, ensure_ascii=False), nonce=nonce)
-    per_topic_total = (max_per_topic + brief_max_per_topic) * len(ACTIVE_TOPICS)
-    schema = (
-        '{"stories": [{"topic": "%s", "tier": "deep|brief", "headline_hint": str(<=120), '
-        '"entry_ids": [int](<=8), '
-        '"storyline_key": str(<=60), "upgraded_from_morning": bool, "is_github_spotlight": bool, '
-        '"follow_up_of": str(<=60), "major_turn": bool, '
-        '"fact_query": str(<=200), "community_query": str(<=200), "expert_query": str(<=200)}](<=%d), '
-        '"quiet_reason": str(<=200)}'
-    ) % (topics_enum(), per_topic_total)
-    system = _system_guard(nonce, schema, now_ms=now_ms)
-    user = (
+
+
+def _selection_instructions(
+    uk_date: str, *, max_per_topic: int, brief_max_per_topic: int, max_total: int, per_topic_total: int) -> str:
+    return (
         f"Build the {uk_date} {issue_time('evening')} Evening Deep Digest story plan from today's unassigned items and "
         "this morning's brief. "
         f"{PLAIN_READABLE_ZH_STYLE} "
@@ -313,8 +292,42 @@ def build_evening_selection_prompts(
         "If nothing is worth reporting, return stories=[] and say why in quiet_reason in one plain Chinese "
         "sentence; otherwise leave quiet_reason empty. "
         "entry_ids must come from the provided intel ids only. Output JSON only.\n\n"
-        f"{wrapped}"
     )
+
+
+def build_evening_selection_prompts(
+    *,
+    uk_date: str,
+    by_topic: dict[str, list[dict[str, Any]]],
+    morning_stories: list[dict[str, Any]],
+    min_per_topic: int = 2,
+    max_per_topic: int = 3,
+    brief_max_per_topic: int = 3,
+    max_total: int = 12,
+    yesterday_stories: list[dict[str, Any]] | None = None,
+    now_ms: int | None = None,
+) -> tuple[str, str]:
+    """Build the Evening Digest story-selection and search-query plan prompts."""
+    nonce = secrets.token_hex(6)
+    blocks = _pack_entries_fair(by_topic, budget=110_000, limit_per_topic=36, summary_chars=280)
+    payload = {
+        "uk_date": uk_date, "unassigned_by_topic": blocks,
+        "morning_stories": _selection_morning_rows(morning_stories), "yesterday_stories": _selection_memory_rows(yesterday_stories),
+    }
+    wrapped, _ = wrap_untrusted(json.dumps(payload, ensure_ascii=False), nonce=nonce)
+    per_topic_total = (max_per_topic + brief_max_per_topic) * len(ACTIVE_TOPICS)
+    schema = (
+        '{"stories": [{"topic": "%s", "tier": "deep|brief", "headline_hint": str(<=120), '
+        '"entry_ids": [int](<=8), '
+        '"storyline_key": str(<=60), "upgraded_from_morning": bool, "is_github_spotlight": bool, '
+        '"follow_up_of": str(<=60), "major_turn": bool, '
+        '"fact_query": str(<=200), "community_query": str(<=200), "expert_query": str(<=200)}](<=%d), '
+        '"quiet_reason": str(<=200)}'
+    ) % (topics_enum(), per_topic_total)
+    system = _system_guard(nonce, schema, now_ms=now_ms)
+    user = _selection_instructions(
+        uk_date, max_per_topic=max_per_topic, brief_max_per_topic=brief_max_per_topic,
+        max_total=max_total, per_topic_total=per_topic_total) + wrapped
     return system, user
 
 

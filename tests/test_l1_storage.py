@@ -12,7 +12,8 @@ from src.common.time_utils import parse_datetime_to_ms
 from src.storage.db.core import IntelDatabase
 from src.storage.db.digest_repo import DigestRepo
 from src.storage.db.entity_repo import EntityRepo
-from src.storage.db.intel_repo import IntelRepo, _split_query_tokens
+from src.storage.db._fts_query import _split_query_tokens
+from src.storage.db.intel_repo import IntelRepo
 from src.storage.db.raw_repo import RawRepo
 from src.storage.db.schema import apply_schema, ensure_columns
 from src.storage.markdown_archive import MarkdownArchive

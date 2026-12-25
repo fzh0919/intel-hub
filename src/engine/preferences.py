@@ -11,7 +11,6 @@ import re
 from collections.abc import Collection, Iterable
 from typing import Any
 
-from src.common.entity_ids import canonical_entity_id
 from src.common.time_utils import now_utc_ms
 from src.storage.db.preference_repo import PreferenceRepo
 
@@ -89,11 +88,6 @@ async def load_profile(repo: PreferenceRepo, now_ms: int | None = None) -> Reade
     """Read the reader's current preferences."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
     return ReaderProfile(await repo.list_active(ref_ms), await repo.list_votes(ref_ms - VOTE_FADE_MS), ref_ms)
-
-
-def term_target(text: str) -> str:
-    """Return the entity id under which a typed name is stored."""
-    return canonical_entity_id(text)
 
 
 class PersonalizedIntelRepo:

@@ -9,7 +9,8 @@ from typing import Any
 from unittest.mock import patch
 
 from src.common.schemas import EveningSelectionPlan, EveningStoryDossier, EveningStoryPlanItem
-from src.pipeline.digest_synthesizer import _cap_per_source, _select_plan, _split_and_code, run_daily_digest
+from src.pipeline.candidate_pool import _cap_per_source
+from src.pipeline.digest_synthesizer import _select_plan, _split_and_code, run_daily_digest
 from src.pipeline.llm_client import TransientLLMError
 from tests.test_l4_digests_v2 import (
     NOW_MS, FakeArchive, FakeDigestRepo, FakeIntelRepo, FakeStoryRepo, ScriptedLLM, _entry, _fake_enrichment,

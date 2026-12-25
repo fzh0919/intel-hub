@@ -9,33 +9,30 @@ from collections.abc import Callable
 from typing import Any
 
 from src.common.issue_clock import issue_time
-from src.common.schemas import MorningSectionSummary
-from src.common.topics import ACTIVE_TOPICS, TOPIC_LABELS
+from src.common.topics import ACTIVE_TOPICS
 from src.common.time_utils import now_utc_ms
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
 from src.engine.event_pool import with_related
-from src.pipeline.briefing_prompts import build_morning_topic_prompts
 from src.pipeline.briefing_html import (
     build_funnel_stats, render_morning_issue,
 )
 from src.pipeline.digest_synthesizer import (
     _normalize_run_key, _resume_existing_digest,
 )
+from src.pipeline.candidate_pool import _by_active_topic
 from src.pipeline.drafts import IssueDraft
 from src.storage.db.state_repo import StateRepo
-from src.pipeline.evening_briefs import _safe_progress, _truncate_sentence
 from src.pipeline.evidence import review_story, supported_text
 from src.pipeline.html_options import DEFAULT_HTML_OPTIONS, HtmlOptions
 from src.pipeline.llm_client import LLMClient, SchemaValidationError, TransientLLMError
 from src.pipeline.morning_render import _render_chunks, _render_markdown, _story_rows
 from src.pipeline.morning_plan import build_morning_plan
+from src.pipeline.morning_writer import _degrade_topic_from_plan, _synthesize_topic
 from src.pipeline.story_enricher import verify_morning_headlines
 from src.pipeline.story_repetition import continue_storyline, load_reported_memory
 
 logger = logging.getLogger(__name__)
 _TRANSIENT_FAILURES = (QuotaExceededError, RateLimitCooldownError, TransientLLMError)
-_FOLLOW_UP_LIMIT_CHARS = 120
-
 def _esc(value: Any) -> str:
     return html.escape(str(value or "").strip(), quote=True)
 
@@ -61,10 +58,6 @@ def _attach_plan_meta(result: dict[str, Any], planner_fallback: bool, stats: dic
     result["planner_fallback"] = bool(planner_fallback)
     result["repetition_stats"] = stats
     return result
-
-def _by_active_topic(by_topic: dict[str, list[dict[str, Any]]] | None) -> dict[str, list[dict[str, Any]]]:
-    data = by_topic or {}
-    return {topic: list(data.get(topic) or []) for topic in ACTIVE_TOPICS}
 
 async def _hydrate_by_topic(
     intel_repo: Any, by_topic: dict[str, list[dict[str, Any]]]
@@ -105,107 +98,6 @@ async def _morning_web_context(
     except Exception as exc:  # verification is optional; the brief must still ship
         logger.warning("Morning headline verification failed: %s", type(exc).__name__)
         return []
-
-
-def _align_writer_items(
-    plan_stories: list[dict[str, Any]], result: Any, topic: str
-) -> dict[str, Any]:
-    expected = [str(story["story_code"]) for story in plan_stories]
-    expected_set = set(expected)
-    got: dict[str, Any] = {}
-    for item in list(getattr(result, "items", []) or []):
-        code = str(item.story_code).strip()
-        if code in got:
-            raise SchemaValidationError(f"Morning topic '{topic}' duplicate story_code {code}")
-        if code not in expected_set:
-            raise SchemaValidationError(f"Morning topic '{topic}' unexpected story_code {code}")
-        if not str(item.headline).strip() or not str(item.brief).strip():
-            raise SchemaValidationError(f"Morning topic '{topic}' empty headline/brief for {code}")
-        got[code] = item
-    missing = [code for code in expected if code not in got]
-    if missing or len(got) != len(expected):
-        raise SchemaValidationError(
-            f"Morning topic '{topic}' missing story_code(s): {','.join(missing) or 'count mismatch'}")
-    return got
-
-def _build_written_item(
-    story: dict[str, Any], produced: Any, *, run_key: str, topic: str
-) -> dict[str, Any]:
-    headline = str(produced.headline).strip()[:160]
-    brief = str(produced.brief).strip()
-    follow_up_of = str(story.get("follow_up_of") or "")
-    major_turn = bool(story.get("major_turn"))
-    if follow_up_of and not major_turn:
-        clipped = _truncate_sentence(brief, limit=_FOLLOW_UP_LIMIT_CHARS)
-        if clipped != brief:
-            logger.info(
-                "repetition truncate run_key=%s reason=follow_up_120 topic=%s story_code=%s headline=%s chars=%d",
-                run_key, topic, story["story_code"], headline, len(brief),
-            )
-        brief = clipped
-    return {
-        "story_code": story["story_code"],
-        "headline": headline,
-        "brief": brief,
-        "entry_ids": list(story["entry_ids"]),
-        "storyline_key": str(story.get("storyline_key") or getattr(produced, "storyline_key", "") or "")[:80],
-        "follow_up_of": follow_up_of,
-        "major_turn": major_turn,
-    }
-
-
-async def _synthesize_topic(
-    *, llm_client: LLMClient, target_date: str, topic: str,
-    plan_stories: list[dict[str, Any]], entries_by_id: dict[int, dict[str, Any]],
-    web_context: list[dict[str, Any]], ref_ms: int,
-    on_progress: Callable[[], None] | None, run_key: str,
-) -> dict[str, Any]:
-    entry_ids = list(dict.fromkeys(
-        entry_id for story in plan_stories for entry_id in story["entry_ids"]))
-    rows = [entries_by_id[entry_id] for entry_id in entry_ids if entry_id in entries_by_id]
-    sys_p, usr_p = build_morning_topic_prompts(
-        uk_date=target_date, topic=topic, stories=plan_stories,
-        entries=rows, web_context=web_context, now_ms=ref_ms)
-    result = await llm_client.complete_json(
-        stage="morning_brief", system_prompt=sys_p, user_prompt=usr_p,
-        schema_cls=MorningSectionSummary, max_tokens=16384)
-    by_code = _align_writer_items(plan_stories, result, topic)
-    items = [
-        _build_written_item(story, by_code[story["story_code"]], run_key=run_key, topic=topic)
-        for story in plan_stories
-    ]
-    overview = str(result.overview).strip() or (
-        f"{TOPIC_LABELS.get(topic, topic)}方面，以下 {len(items)} 条是隔夜最值得关注的变化。")
-    _safe_progress(on_progress)
-    return {"topic": topic, "overview": overview, "items": items}
-
-def _degrade_topic_from_plan(
-    *, topic: str, plan_stories: list[dict[str, Any]],
-    entries_by_id: dict[int, dict[str, Any]],
-) -> dict[str, Any]:
-    items: list[dict[str, Any]] = []
-    for story in plan_stories:
-        rows = [entries_by_id[eid] for eid in story["entry_ids"] if eid in entries_by_id]
-        summaries = [str(row.get("summary_zh") or "").strip() for row in rows]
-        brief = " ".join(part for part in summaries if part)
-        if not brief:
-            titles = [str(row.get("title_zh") or row.get("raw_title") or "").strip() for row in rows]
-            brief = " ".join(title for title in titles if title) or "详见原文条目。"
-        follow_up_of = str(story.get("follow_up_of") or "")
-        major_turn = bool(story.get("major_turn"))
-        if follow_up_of and not major_turn:
-            brief = _truncate_sentence(brief, limit=_FOLLOW_UP_LIMIT_CHARS)
-        items.append({
-            "story_code": story["story_code"],
-            "headline": str(story.get("headline_hint") or "Untitled")[:160],
-            "brief": brief,
-            "entry_ids": list(story["entry_ids"]),
-            "storyline_key": story.get("storyline_key") or "",
-            "follow_up_of": follow_up_of,
-            "major_turn": major_turn,
-        })
-    overview = "⚠️ 本板块 AI 综合临时降级：按晨间计划直接呈现要点。"
-    return {"topic": topic, "overview": overview, "items": items}
 
 
 async def _synthesize_sections(

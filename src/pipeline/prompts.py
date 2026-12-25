@@ -263,47 +263,6 @@ def build_reduce_prompts(
     return system, user
 
 
-def build_digest_prompts(
-    *,
-    topic: str,
-    uk_date: str,
-    entries: list[dict[str, Any]],
-    now_ms: int | None = None,
-) -> tuple[str, str]:
-    """Build Stage 3 per-topic cross-source synthesis prompts."""
-    nonce = secrets.token_hex(6)
-    compact = []
-    for row in entries:
-        compact.append(
-            {
-                "id": row["id"],
-                "title_zh": scrub_untrusted_tags(str(row.get("title_zh", ""))),
-                "summary_zh": scrub_untrusted_tags(str(row.get("summary_zh", ""))[:1200]),
-                "key_claims": [scrub_untrusted_tags(str(c)) for c in (row.get("key_claims") or [])[:5]],
-                "stance": row.get("stance", "INFO"),
-                "score": row.get("importance_score", 6),
-                "source_type": row.get("source_type", ""),
-                "published_local": ms_to_iso_uk(int(row["published_at_ms"])),
-                "published_at_estimated": bool(row.get("published_at_estimated", False)),
-            }
-        )
-    wrapped, _ = wrap_untrusted(json.dumps(compact, ensure_ascii=False), nonce=nonce)
-    schema = (
-        f'{{"topic": "{topic}", "stories": [{{"headline": str(<=140), '
-        '"consensus": str(<=1000), "controversy": str(<=1000), "leads": str(<=1000), '
-        '"entry_ids": [int]}}] (max 12 stories)}}'
-    )
-    system = _system_guard(nonce, schema, now_ms=now_ms)
-    user = (
-        f"Synthesize {uk_date} topic='{topic}' items into clustered stories. {_READABLE_ZH_STYLE} "
-        "Merge duplicate events across sources; highlight Consensus, Controversy (diverging views), "
-        "and Actionable Leads. Items with published_at_estimated=true are backfilled/undated—do NOT "
-        "frame them as breaking 24h consensus.\n"
-        f"{wrapped}"
-    )
-    return system, user
-
-
 def _pack_qa_snippets(
     candidates: list[dict[str, Any]],
     web_results: list[dict[str, Any]] | None,

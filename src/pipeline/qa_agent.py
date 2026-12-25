@@ -256,6 +256,13 @@ async def _fetch_web_results(
         return [], {"enabled": True, "status": "error"}
 
 
+def _nothing_found(question: str, web_meta: dict[str, Any] | None) -> str:
+    footer = _format_web_meta_footer(web_meta)
+    extra = f"\n{footer}" if footer else ""
+    safe_q = html.escape(question[:80], quote=True)
+    return f"存档中未找到与「{safe_q}」相关的记录（可尝试更换英文 Ticker 或更短关键词）。{extra}"
+
+
 async def answer_question(
     *,
     llm_client: LLMClient,
@@ -301,10 +308,7 @@ async def answer_question(
     )
 
     if not candidates and not web_results:
-        safe_q = html.escape(cleaned_q[:80], quote=True)
-        footer = _format_web_meta_footer(web_meta)
-        extra = f"\n{footer}" if footer else ""
-        return f"存档中未找到与「{safe_q}」相关的记录（可尝试更换英文 Ticker 或更短关键词）。{extra}", False
+        return _nothing_found(cleaned_q, web_meta), False
 
     on_stage(STAGE_WRITING)
     return await _run_qa_completion(

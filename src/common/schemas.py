@@ -129,23 +129,6 @@ class MapChunkResult(BaseModel):
     quotes: list[str] = Field(default_factory=list, max_length=5)
 
 
-class DigestStory(BaseModel):
-    """Single cross-source story cluster inside Stage 3 topic synthesis."""
-
-    headline: str = Field(..., min_length=1, max_length=160)
-    consensus: str = Field(..., min_length=1, max_length=1200)
-    controversy: str = Field(default="", max_length=1200)
-    leads: str = Field(default="", max_length=1200)
-    entry_ids: list[int] = Field(default_factory=list)
-
-
-class DigestTopicSynthesis(BaseModel):
-    """Stage 3 per-topic synthesis JSON."""
-
-    topic: TopicType
-    stories: list[DigestStory] = Field(default_factory=list, max_length=15)
-
-
 class MorningItem(BaseModel):
     """One scannable story inside a Morning Brief topic section."""
 

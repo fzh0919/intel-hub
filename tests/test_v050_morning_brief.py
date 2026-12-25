@@ -326,7 +326,7 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
         llm = ScriptedLLM({"morning_plan": plan, "morning_brief": writer})
         story_repo = FakeStoryRepo(memory)
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertLogs("src.pipeline.morning_digest", level="INFO") as captured:
+            with self.assertLogs("src.pipeline", level="INFO") as captured:
                 res = await run_morning_brief(
                     llm_client=llm, intel_repo=FakeIntelRepo(by_topic),
                     digest_repo=FakeDigestRepo(), story_repo=story_repo,

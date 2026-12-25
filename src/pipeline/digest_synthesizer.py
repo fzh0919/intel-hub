@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +19,14 @@ from src.pipeline.briefing_html import (
     build_funnel_stats, format_html_link, render_evening_issue,
     safe_http_url, split_telegram_html, strip_html_tags,
 )
-from src.pipeline.briefing_prompts import build_evening_selection_prompts, build_story_dossier_prompts
+from src.pipeline.briefing_prompts import build_evening_selection_prompts
+from src.pipeline.candidate_pool import _load_candidate_pool
 from src.pipeline.drafts import IssueDraft
 from src.pipeline.evening_briefs import (
     _LLM_FAILURES, _deterministic_item, _safe_progress, _story_links,
     normalize_plan, run_briefs,
 )
+from src.pipeline.evening_dossiers import _run_dossiers
 from src.pipeline.evening_render import (
     _esc, _legacy_pm_resume, _render_markdown, _resume_existing_digest, _topic_chunks,
     is_ordinary_follow_up,
@@ -39,42 +42,6 @@ from src.pipeline.story_repetition import (
 )
 
 logger = logging.getLogger(__name__)
-
-def _by_active_topic(by_topic: dict[str, list[dict[str, Any]]] | None) -> dict[str, list[dict[str, Any]]]:
-    data = by_topic or {}
-    return {topic: list(data.get(topic) or []) for topic in ACTIVE_TOPICS}
-
-def _cap_per_source(rows: list[dict[str, Any]], cap: int | None, limit: int) -> list[dict[str, Any]]:
-    """Two-pass soft per-source cap: first pass respects cap, second backfills to limit."""
-    pool = list(rows or [])
-    if cap is None or int(cap) <= 0:
-        return pool[:limit]
-    counts: dict[str, int] = {}
-    first: list[dict[str, Any]] = []
-    rest: list[dict[str, Any]] = []
-    for row in pool:
-        sid = str(row.get("source_id") or "")
-        if counts.get(sid, 0) < int(cap):
-            counts[sid] = counts.get(sid, 0) + 1
-            first.append(row)
-        else:
-            rest.append(row)
-    return (first + rest)[:limit]
-
-async def _load_candidate_pool(
-    intel_repo: Any, *, digest_min_score: int, pool_per_topic: int,
-    exclude_source_ids: tuple[str, ...], source_soft_cap: int | None,
-    candidate_max_age_hours: int = 72,
-) -> dict[str, list[dict[str, Any]]]:
-    """Fetch the per-topic candidate pool, optionally soft-capping rows per source."""
-    fetch_limit = pool_per_topic * 2 if source_soft_cap is not None else pool_per_topic
-    by_topic = _by_active_topic(await intel_repo.fetch_unassigned_for_digest(
-        min_score=digest_min_score, limit_per_topic=fetch_limit,
-        exclude_source_ids=exclude_source_ids,
-        max_age_ms=int(candidate_max_age_hours) * 3_600_000))
-    if source_soft_cap is None:
-        return by_topic
-    return {t: _cap_per_source(rows, source_soft_cap, pool_per_topic) for t, rows in by_topic.items()}
 
 def _normalize_run_key(uk_date: str | None, ref_ms: int, suffix: str) -> tuple[str, str]:
     """Return (run_key, plain_date) accepting either YYYY-MM-DD or the full suffixed key."""
@@ -95,99 +62,6 @@ def _fallback_plan(by_topic: dict[str, list[dict[str, Any]]], min_per_topic: int
         items.extend(_deterministic_item(topic, row).model_copy(update={"tier": "brief", "rule_only": True})
                      for row in rows[deep_n: deep_n + _FALLBACK_BRIEFS_PER_TOPIC])
     return items
-
-def _degraded_fields(item: EveningStoryPlanItem, local_entries: list[dict[str, Any]]) -> dict[str, Any]:
-    summaries = [str(row.get("summary_zh") or row.get("raw_text") or "").strip() for row in local_entries]
-    facts = " ".join(part for part in summaries if part)[:1200]
-    return {"headline": item.headline_hint, "verified_facts": facts or "暂无足够可核实的细节，详见原文链接。",
-            "perspectives": "", "community_and_experts": "", "storyline_key": item.storyline_key, "degraded": True}
-
-async def _prior_story_context(
-    item: EveningStoryPlanItem, *, story_repo: Any | None, memory: list[dict[str, Any]],
-) -> dict[str, Any] | None:
-    """Prior story facts (<=600 chars) for a major_turn follow-up, via story_repo or memory."""
-    ref = str(item.follow_up_of or "").strip()
-    if not ref or not item.major_turn:
-        return None
-    found = next((row for row in memory if str(row.get("ref") or "") == ref), None)
-    prior: dict[str, Any] = dict(found) if found else {"ref": ref}
-    getter = getattr(story_repo, "get_story_by_ref", None) if story_repo is not None else None
-    if callable(getter):
-        try:
-            story = await getter(ref)
-        except Exception as exc:  # read fallback to memory keeps the dossier alive
-            logger.warning("get_story_by_ref failed for %s: %s", ref, type(exc).__name__)
-            story = None
-        if isinstance(story, dict):
-            prior["headline"] = story.get("headline") or prior.get("headline") or ""
-            if str(story.get("facts_text") or "").strip():
-                prior["facts_text"] = story.get("facts_text")
-    prior["facts_text"] = str(prior.get("facts_text") or "")[:600]
-    return prior
-
-async def _story_dossier(
-    *, llm_client: LLMClient, target_date: str, item: EveningStoryPlanItem, local_entries: list[dict[str, Any]],
-    enriched: dict[str, list[dict[str, Any]]], morning_context: dict[str, Any] | None, ref_ms: int,
-    prior_story: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Build one dossier, degrading only this story on any LLM failure."""
-    try:
-        sys_p, usr_p = build_story_dossier_prompts(
-            uk_date=target_date, plan_item=item, local_entries=local_entries,
-            enriched=enriched, morning_context=morning_context, prior_story=prior_story, now_ms=ref_ms,
-        )
-        dossier = await llm_client.complete_json(
-            stage="digest_dossier", system_prompt=sys_p, user_prompt=usr_p,
-            schema_cls=EveningStoryDossier, max_tokens=10240,
-        )
-    except _LLM_FAILURES as exc:
-        logger.warning("Dossier fallback for '%s' (%s): %s", item.headline_hint[:40], type(exc).__name__, exc)
-        return _degraded_fields(item, local_entries)
-    return {"headline": dossier.headline, "verified_facts": dossier.verified_facts,
-            "perspectives": dossier.perspectives, "community_and_experts": dossier.community_and_experts,
-            "storyline_key": item.storyline_key or dossier.storyline_key,
-            "visual_blocks": dossier.visual_blocks.model_dump() if dossier.visual_blocks else None}
-
-def _morning_context(item: EveningStoryPlanItem, morning_stories: list[dict[str, Any]]) -> dict[str, Any] | None:
-    if not item.upgraded_from_morning:
-        return None
-    ids = set(item.entry_ids)
-    return next((row for row in morning_stories
-                 if (item.storyline_key and row.get("storyline_key") == item.storyline_key)
-                 or ids & set(row.get("entry_ids") or [])), None)
-
-async def _run_dossiers(
-    *, llm_client: LLMClient, target_date: str, items: list[EveningStoryPlanItem],
-    entries_by_id: dict[int, dict[str, Any]], enriched_by_index: dict[int, dict[str, list[dict[str, Any]]]],
-    morning_stories: list[dict[str, Any]], concurrency: int,
-    on_progress: Callable[[], None] | None, ref_ms: int,
-    story_repo: Any | None = None, yesterday_memory: list[dict[str, Any]] | None = None, draft: IssueDraft,
-) -> list[dict[str, Any]]:
-    semaphore = asyncio.Semaphore(max(1, int(concurrency)))
-    results: list[dict[str, Any] | None] = [None] * len(items)
-
-    async def run_one(index: int, item: EveningStoryPlanItem) -> None:
-        async with semaphore:
-            results[index] = draft.part(f"deep:{index}")
-            if results[index] is not None:
-                return
-            prior = await _prior_story_context(
-                item, story_repo=story_repo, memory=yesterday_memory or [])
-            fields = results[index] = await _story_dossier(
-                llm_client=llm_client, target_date=target_date, item=item,
-                local_entries=[entries_by_id[i] for i in item.entry_ids if i in entries_by_id],
-                enriched=enriched_by_index.get(index) or {},
-                morning_context=_morning_context(item, morning_stories), ref_ms=ref_ms,
-                prior_story=prior,
-            )
-            if not fields.get("degraded"):
-                await draft.save(f"deep:{index}", fields)
-            _safe_progress(on_progress)
-
-    async with asyncio.TaskGroup() as group:
-        for idx, plan_item in enumerate(items):
-            group.create_task(run_one(idx, plan_item))
-    return [fields for fields in results if fields is not None]
 
 async def _finalize_evening(
     *, run_key: str, target_date: str, ref_ms: int, stories: list[dict[str, Any]],
@@ -443,6 +317,20 @@ def _drafted_plan(draft: IssueDraft) -> tuple[list[EveningStoryPlanItem], dict[s
     return ([EveningStoryPlanItem.model_validate(item) for item in plan[0]], plan[1]) if plan else None
 
 
+async def _save_plan(draft: IssueDraft, selected: list[EveningStoryPlanItem], stats: dict[str, Any]) -> None:
+    if not any(item.rule_only for item in selected):
+        await draft.save("plan", [[item.model_dump() for item in selected], stats])
+
+
+async def _already_saved(digest_repo: Any, run_key: str, target_date: str) -> dict[str, Any] | None:
+    """Return an issue written earlier, so that only its delivery is left to do."""
+    existing = await digest_repo.get_digest(run_key)
+    resumed = _resume_existing_digest(existing, run_key)
+    if resumed is None and existing is None:
+        resumed = await _legacy_pm_resume(digest_repo, target_date)
+    return None if resumed is None else {**resumed, "repetition_stats": _repetition_stats(run_key, [], 0, 0)}
+
+
 async def run_daily_digest(
     *, llm_client: LLMClient, intel_repo: Any, digest_repo: Any, markdown_archive: Any,
     story_repo: Any | None = None, web_search: Any | None = None, digest_min_score: int = 6,
@@ -458,27 +346,20 @@ async def run_daily_digest(
     """Run the Evening Deep Digest with crash-safe 2-phase commit."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
     run_key, target_date = _normalize_run_key(uk_date, ref_ms, "-pm")
-    existing = await digest_repo.get_digest(run_key)
-    resumed = _resume_existing_digest(existing, run_key)
-    if resumed is None and existing is None:
-        resumed = await _legacy_pm_resume(digest_repo, target_date)
-    if resumed is not None:
-        resumed["repetition_stats"] = _repetition_stats(run_key, [], 0, 0)
+    if (resumed := await _already_saved(digest_repo, run_key, target_date)) is not None:
         return resumed
-
     by_topic = await _load_candidate_pool(
         intel_repo, digest_min_score=digest_min_score, pool_per_topic=candidate_pool_per_topic,
         exclude_source_ids=exclude_source_ids, source_soft_cap=source_soft_cap,
         candidate_max_age_hours=candidate_max_age_hours)
     entries_by_id = {int(row["id"]): row for rows in by_topic.values() for row in rows}
+    save_empty = partial(
+        _empty_digest_result, run_key=run_key, target_date=target_date, window_start_ms=ref_ms - 24 * 3_600_000,
+        ref_ms=ref_ms, digest_min_score=digest_min_score, digest_repo=digest_repo, markdown_archive=markdown_archive)
     if not entries_by_id:
-        empty = await _empty_digest_result(
-            run_key=run_key, target_date=target_date, window_start_ms=ref_ms - 24 * 3_600_000,
-            ref_ms=ref_ms, digest_min_score=digest_min_score,
-            digest_repo=digest_repo, markdown_archive=markdown_archive)
-        empty["repetition_stats"] = _repetition_stats(run_key, [], 0, 0)
-        _log_repetition_stats(empty["repetition_stats"])
-        return empty
+        repetition_stats = _repetition_stats(run_key, [], 0, 0)
+        _log_repetition_stats(repetition_stats)
+        return {**await save_empty(), "repetition_stats": repetition_stats}
     morning_stories = await story_repo.list_stories_for_run(f"{target_date}-am") if story_repo is not None else []
     yesterday_memory = await load_reported_memory(story_repo, target_date, by_topic)
     yesterday_cutoff_ms = await previous_pm_cutoff_ms(yesterday_memory, digest_repo, target_date)
@@ -486,20 +367,16 @@ async def run_daily_digest(
     await draft.load(ref_ms)
     selected, repetition_stats = _drafted_plan(draft) or await _select_plan(
         llm_client, target_date, by_topic, morning_stories, min_per_topic=min_per_topic,
-        max_per_topic=max_per_topic, max_total=max_total_stories, ref_ms=ref_ms,
-        deep_max_per_topic=deep_max_per_topic, brief_max_per_topic=brief_max_per_topic,
-        deep_max_total=deep_max_total, exclude_ids=exclude_entry_ids,
-        yesterday_memory=yesterday_memory, yesterday_cutoff_ms=yesterday_cutoff_ms, run_key=run_key)
+        max_per_topic=max_per_topic, max_total=max_total_stories, ref_ms=ref_ms, run_key=run_key,
+        deep_max_per_topic=deep_max_per_topic, brief_max_per_topic=brief_max_per_topic, deep_max_total=deep_max_total,
+        exclude_ids=exclude_entry_ids, yesterday_memory=yesterday_memory, yesterday_cutoff_ms=yesterday_cutoff_ms)
     _log_repetition_stats(repetition_stats)
     if not selected:
-        quiet = await _empty_digest_result(
-            run_key=run_key, target_date=target_date, window_start_ms=ref_ms - 24 * 3_600_000, ref_ms=ref_ms,
-            digest_min_score=digest_min_score, digest_repo=digest_repo, markdown_archive=markdown_archive,
+        quiet = await save_empty(
             reason=repetition_stats.get("quiet_reason") or "候选内容此前都已报道，没有新的进展。",
             candidates=len(entries_by_id))
         return {**quiet, "repetition_stats": repetition_stats}
-    if not any(item.rule_only for item in selected):
-        await draft.save("plan", [[item.model_dump() for item in selected], repetition_stats])
+    await _save_plan(draft, selected, repetition_stats)
     _safe_progress(on_progress)
     resolved_entries = await _load_local_entries(intel_repo, selected, entries_by_id)
     stories, enriched_by_code, enrichment_stats = await _produce_evening_stories(
@@ -513,6 +390,5 @@ async def run_daily_digest(
         options=options, llm_client=llm_client, concurrency=concurrency, enriched_by_code=enriched_by_code,
         raw_repo=raw_repo, phase_deadline_mono=phase_deadline_mono)
     await draft.clear()
-    result["repetition_stats"] = repetition_stats
-    return result
+    return {**result, "repetition_stats": repetition_stats}
 
