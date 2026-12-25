@@ -165,6 +165,23 @@ Returns the chronological sentiment and claim history of one normalized entity, 
 
 Returns the most recent completed `digest_runs` record. `?uk_date=YYYY-MM-DD` resolves that day's latest edition (`-pm` then `-am`); exact run keys `YYYY-MM-DD-am` / `YYYY-MM-DD-pm` are also accepted.
 
+```json
+{
+  "uk_date": "2026-12-07-pm",
+  "issue_date": "2026-12-07",
+  "edition": "pm",
+  "status": "SENT",
+  "window_start_ms": 1796590800000,
+  "window_end_ms": 1796673600000,
+  "item_count": 18,
+  "digest_markdown": "# …",
+  "created_at_ms": 1796673700000,
+  "telegram_sent_at_ms": 1796673790000
+}
+```
+
+`uk_date` is the run key and keeps its historical name; new clients should read `issue_date` and `edition`.
+
 ### 3.4 `GET /api/v1/health`
 
 Unauthenticated minimal liveness/readiness check for Docker `healthcheck` and internal monitoring. Returns `200` with `"status": "ok"`, or `503` with `"status": "degraded"` when the database check fails:

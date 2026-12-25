@@ -20,7 +20,7 @@ pipeline:
   prune_minute_uk: 15
   collection_interval_minutes: 60
   collection_sweep_interval_minutes: 5
-  max_sources_per_sweep: 3
+  max_sources_per_sweep: 0  # 0 = every due source; hosts are fetched in parallel
   worker_poll_seconds: 15
   worker_peak_poll_seconds: 180
   worker_peak_extract_batch: 2

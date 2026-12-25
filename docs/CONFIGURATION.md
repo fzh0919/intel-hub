@@ -33,7 +33,7 @@ cp config.example.yaml config.yaml
 **Endpoint compatibility.** Requests go to `POST {LLM_BASE_URL}/chat/completions` with `temperature: 0`, `max_tokens` and `response_format: {"type": "json_object"}`. The client adapts when the endpoint rejects some parameters:
 
 - `response_format` / `json_object` rejected with HTTP 400 → retried without it (the output is still parsed and schema-validated);
-- `max_tokens` rejected as too large → retried with a smaller value;
+- `max_tokens` rejected as too large → retried with a smaller value, which is then kept for that model;
 - `reasoning_effort` rejected → retried without it, and not sent again.
 
 Only remote HTTPS endpoints are supported; a local `http://` endpoint fails validation.

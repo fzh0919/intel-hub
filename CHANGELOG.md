@@ -4,6 +4,44 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
+## [0.6.0] - Unreleased
+
+A reliability release: briefings arrive on time, nothing that was collected gets lost, and the bot answers while it works.
+
+### Added
+
+- Missed issues are caught up after downtime: last evening's digest before the next morning brief is due, and the weekly review within 48 hours.
+- `/cancel` stops running questions and page fetches. Slow requests are acknowledged within about a second and up to two run side by side; quick commands answer immediately in the meantime.
+- Daily verified database backups (7 daily, 4 weekly) in `backups/` next to the database, and `python -m src.backup_cli list|create|restore`.
+- Numbered data migrations (`PRAGMA user_version`). A copy of the database is kept before an upgrade changes existing rows.
+- CI runs ruff and mypy on the whole source tree, builds the image and checks that it starts, backs up and stops cleanly. Dependencies are installed from the hashed `requirements.lock`.
+
+### Changed
+
+- Collection, briefings and maintenance run in separate loops. A hanging source no longer delays a briefing, and the healthcheck reports a stall in any single component.
+- `/digest run` before the scheduled time sends a **preview**: it is marked as such, is stored under `archives/preview/`, and no longer replaces the scheduled issue. After the scheduled time it produces the official issue if that is still missing.
+- Sources are fetched in parallel (six hosts at a time, one request chain per host) with a limit of two minutes each. Items are stored as they arrive, so a timeout keeps what was already fetched.
+- Triage takes links you sent first, then the newest news. News still waiting after 72 hours is dropped instead of building an endless backlog.
+- `GET /api/v1/digests/latest` returns documented fields only. File paths and delivery bookkeeping are gone; `issue_date` and `edition` are new.
+
+### Fixed
+
+- A feed's ETag was remembered before its items were stored, so an item that failed once was never offered again. ETags are now saved after storage and survive restarts.
+- Chinese pages in GBK/GB18030 were stored as garbled text. Encodings are now read from headers, page metadata or the content; unreadable pages are rejected.
+- Entity ids dropped Chinese characters, merging names such as `腾讯AI` and `百度AI` into `AI`, and multi-word entities could not be looked up. Existing rows are repaired on upgrade.
+- One request refused by the model provider paused the whole pipeline for five minutes. Only the affected item fails now; repeated refusals still pause it.
+- Requests repeated after a rejected parameter were missing from the usage log, and providers that omit `usage` counted as zero tokens.
+- The weekly review received its stories newest first while being told they were chronological, and could miss the start of the week.
+- Telegram rate limits (HTTP 429) are waited out, a failed part of a long message stops the rest, and a restart no longer repeats the last command.
+- Publication times in the future are treated as estimates.
+
+### Upgrade
+
+- No manual migration. The first start copies the database to `backups/` and repairs entity ids; allow free disk space of about 1.2 times the database size.
+- Recommended: set `pipeline.max_sources_per_sweep: 0`. The old staggering is no longer needed.
+- API clients that read `archive_path` or `telegram_chunks_json` from `/digests/latest` must stop doing so.
+- Rolling back to 0.5.1 works with the same database.
+
 ## [0.5.1] - 2026-12-21
 
 ### Added

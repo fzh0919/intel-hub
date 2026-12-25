@@ -108,9 +108,22 @@ def list_backups(db_path: Path) -> list[Path]:
     return sorted(backup_dir_for(db_path).glob("*.db"), key=lambda path: path.stat().st_mtime, reverse=True)
 
 
+def _require_unused(db_path: Path) -> None:
+    """Leaving WAL mode needs sole access, so it fails while any process has the database open."""
+    try:
+        with closing(sqlite3.connect(db_path, timeout=1.0)) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE")
+    except sqlite3.OperationalError as exc:
+        raise BackupError("The database is in use. Stop the service before restoring.") from exc
+    except sqlite3.DatabaseError as exc:
+        logger.warning("Current database is damaged and will only be set aside: %s", exc)
+
+
 def restore_backup(db_path: Path, backup: Path) -> Path | None:
     """Replace a stopped service's database; the current one is kept aside and its path returned."""
     verify_database(backup)
+    if db_path.exists():
+        _require_unused(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     incoming = db_path.with_suffix(".incoming")
     shutil.copyfile(backup, incoming)

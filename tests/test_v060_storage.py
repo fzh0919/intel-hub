@@ -121,6 +121,8 @@ class BackupTests(unittest.IsolatedAsyncioTestCase):
             assert first is not None
             async with db.write_tx() as conn:
                 conn.execute("UPDATE app_state SET value = 'new'")
+            with self.assertRaisesRegex(BackupError, "in use"):
+                restore_backup(path, first)
             await db.close()
 
             aside = restore_backup(path, first)

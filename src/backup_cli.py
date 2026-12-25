@@ -9,7 +9,6 @@ from pathlib import Path
 
 from src.common.time_utils import ms_to_uk_date, now_utc_ms
 from src.config import EnvSettings
-from src.healthcheck import check_heartbeat
 from src.storage.backup import (
     BackupError,
     backup_dir_for,
@@ -29,9 +28,7 @@ def _print_backups(db_path: Path) -> None:
         print(f"{when}  {stat.st_size / 1_048_576:8.1f} MB  {path.name}")
 
 
-def _restore(db_path: Path, name: str, heartbeat: Path, *, force: bool) -> None:
-    if check_heartbeat(heartbeat)[0] and not force:
-        raise BackupError("服务还在运行。先停掉服务再恢复；确认已停可加 --force。")
+def _restore(db_path: Path, name: str) -> None:
     backup = Path(name)
     if not backup.is_file():
         backup = backup_dir_for(db_path) / name
@@ -49,7 +46,6 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("create", help="立即创建今天的备份")
     restore = commands.add_parser("restore", help="用备份替换数据库（先停服务）")
     restore.add_argument("file", help="list 显示的文件名，或完整路径")
-    restore.add_argument("--force", action="store_true", help="跳过服务运行检查")
     args = parser.parse_args(argv)
 
     settings = EnvSettings()  # type: ignore[call-arg]
@@ -60,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "create":
             print(f"已备份：{create_daily_backup(db_path, ms_to_uk_date(now_utc_ms()))}")
         else:
-            _restore(db_path, args.file, settings.INTEL_HEARTBEAT_PATH, force=args.force)
+            _restore(db_path, args.file)
     except (BackupError, OSError) as exc:
         print(f"未完成：{exc}", file=sys.stderr)
         return 1
