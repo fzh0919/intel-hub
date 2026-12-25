@@ -1,4 +1,4 @@
-"""Independent collection, briefing and maintenance loops on Europe/London time (L5)."""
+"""Independent collection, briefing and maintenance loops in the configured time zone (L5)."""
 
 from __future__ import annotations
 
@@ -158,7 +158,7 @@ class Scheduler:
             self._last_collection_mono = self._mono_fn()
 
     async def run_maintenance_tick(self, now_ms: int | None = None) -> None:
-        """Run daily maintenance once per UK day after the configured time."""
+        """Run daily maintenance once per local day after the configured time."""
         ts_ms = now_ms if now_ms is not None else self._now_ms_fn()
         uk_dt, uk_date = ms_to_uk_dt(ts_ms), ms_to_uk_date(ts_ms)
         if self._last_maint_date == uk_date:

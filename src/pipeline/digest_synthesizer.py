@@ -1,4 +1,4 @@
-"""Stage 3 20:00 UK Evening Deep Digest: selection, 3-way enrichment, dossiers, Telegram (L4)."""
+"""Stage 3 Evening Deep Digest: selection, 3-way enrichment, dossiers, Telegram (L4)."""
 
 from __future__ import annotations
 
@@ -8,11 +8,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS, EveningSelectionPlan, EveningStoryDossier, EveningStoryPlanItem
+from src.common.issue_clock import issue_time
+from src.common.schemas import EveningSelectionPlan, EveningStoryDossier, EveningStoryPlanItem
+from src.common.topics import ACTIVE_TOPICS
 from src.common.time_utils import ms_to_uk_date, now_utc_ms
 from src.engine.event_pool import with_related
 from src.pipeline.briefing_html import (
-    TOPIC_LABELS, build_funnel_stats, format_html_link, render_evening_issue,
+    build_funnel_stats, format_html_link, render_evening_issue,
     safe_http_url, split_telegram_html, strip_html_tags,
 )
 from src.pipeline.briefing_prompts import build_evening_selection_prompts, build_story_dossier_prompts
@@ -242,7 +244,7 @@ async def _empty_digest_result(
     digest_repo: Any, markdown_archive: Any, reason: str = "", candidates: int = 0) -> dict[str, Any]:
     explanation = f"{reason}\n\n看过 {candidates} 条候选，没有选用。" if reason else (
         f"今日暂无达到阈值（score >= {digest_min_score}）的新高信号条目。")
-    quiet_md = f"# Intel Hub Evening Deep Digest — {run_key} (20:00 UK)\n\n{explanation}\n"
+    quiet_md = f"# Intel Hub Evening Deep Digest — {run_key} ({issue_time('evening')})\n\n{explanation}\n"
     archive_path = markdown_archive.write_daily(run_key, quiet_md)
     chunks = [f"<b>Intel Hub 晚报 ({_esc(target_date)})</b>\n{_esc(explanation) if reason else '今日暂无高信号条目。'}"]
     await digest_repo.commit_synthesized_digest(
@@ -453,7 +455,7 @@ async def run_daily_digest(
     source_soft_cap: int | None = None, candidate_max_age_hours: int = 72,
     html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None,
 ) -> dict[str, Any]:
-    """Run the 20:00 UK Evening Deep Digest with crash-safe 2-phase commit."""
+    """Run the Evening Deep Digest with crash-safe 2-phase commit."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
     run_key, target_date = _normalize_run_key(uk_date, ref_ms, "-pm")
     existing = await digest_repo.get_digest(run_key)

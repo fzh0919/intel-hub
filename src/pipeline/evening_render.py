@@ -7,10 +7,11 @@ import json
 import logging
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS
+from src.common.issue_clock import issue_time
+from src.common.topics import ACTIVE_TOPICS, TOPIC_LABELS
 from src.pipeline.evidence import evidence_labels
 from src.pipeline.briefing_html import (
-    TOPIC_LABELS, format_follow_up_line, format_html_link, format_prior_label,
+    format_follow_up_line, format_html_link, format_prior_label,
     safe_http_url, split_telegram_html,
 )
 
@@ -80,7 +81,7 @@ def _topic_chunks(topic: str, position: int, target_date: str, rows: list[dict[s
 
 
 def _render_markdown(run_key: str, stories: list[dict[str, Any]]) -> str:
-    lines = [f"# Intel Hub Evening Deep Digest — {run_key} (20:00 UK)", ""]
+    lines = [f"# Intel Hub Evening Deep Digest — {run_key} ({issue_time('evening')})", ""]
     for topic in ACTIVE_TOPICS:
         rows = [story for story in stories if story["topic"] == topic]
         if not rows:

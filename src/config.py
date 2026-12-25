@@ -7,12 +7,15 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from src.common.schemas import ACTIVE_TOPICS, TOPIC_FALLBACK
+from src.common.issue_clock import configure_clock
+from src.common.time_utils import DEFAULT_TIME_ZONE
+from src.common.topics import DEFAULT_TOPICS, TOPIC_FALLBACK, TopicConfig, check_topics, configure_topics
 from src.version import PROMPT_VERSION, USER_AGENT
 
 _PLACEHOLDER_PREFIXES = ("replace_with_", "your_", "changeme", "example_", "placeholder")
@@ -159,6 +162,9 @@ class PeakWindowConfig(BaseModel):
 
 
 class PipelineConfig(BaseModel):
+    """Pipeline tuning. Fields ending in ``_uk`` mean local time in ``time_zone``; the name is historical."""
+
+    time_zone: str = DEFAULT_TIME_ZONE
     triage_min_score: int = Field(default=6, ge=1, le=10)
     digest_min_score: int = Field(default=6, ge=1, le=10)
     morning_brief_enabled: bool = True
@@ -205,6 +211,29 @@ class PipelineConfig(BaseModel):
     qa_web_mode: Literal["always", "auto", "off"] = "auto"
     prompt_version: str = PROMPT_VERSION
 
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_names_without_uk(cls, data: Any) -> Any:
+        """Let a schedule field be written without its ``_uk`` suffix, e.g. ``daily_digest_hour``."""
+        if not isinstance(data, dict):
+            return data
+        cleaned: dict[Any, Any] = {}
+        for key, value in data.items():
+            name = f"{key}_uk" if f"{key}_uk" in cls.model_fields else key
+            if name in cleaned or (name != key and name in data):
+                raise ValueError(f"set either '{key}' or '{name}', not both")
+            cleaned[name] = value
+        return cleaned
+
+    @field_validator("time_zone")
+    @classmethod
+    def _validate_time_zone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ValueError(f"unknown time zone '{value}'; use an IANA name such as Europe/Paris") from exc
+        return value
+
     @model_validator(mode="after")
     def _validate_evening_limits(self) -> PipelineConfig:
         if self.evening_stories_per_topic_min > self.evening_stories_per_topic_max:
@@ -213,10 +242,6 @@ class PipelineConfig(BaseModel):
             )
         if self.evening_deep_max_total > self.evening_max_total_stories:
             raise ValueError("evening_deep_max_total must be <= evening_max_total_stories")
-        if self.evening_stories_per_topic_min * len(ACTIVE_TOPICS) > self.evening_deep_max_total:
-            raise ValueError(
-                "evening_stories_per_topic_min * len(ACTIVE_TOPICS) must be <= evening_deep_max_total"
-            )
         return self
 
 
@@ -265,6 +290,7 @@ class AliasEntry(BaseModel):
 
 class AppConfig(BaseModel):
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
+    topics: list[TopicConfig] = Field(default_factory=lambda: list(DEFAULT_TOPICS))
     sources: list[SourceConfig] = Field(default_factory=list)
     entity_aliases: dict[str, AliasEntry] = Field(default_factory=dict)
 
@@ -276,6 +302,23 @@ class AppConfig(BaseModel):
                 raise ValueError(f"duplicate source_id: '{source.source_id}'")
             seen.add(source.source_id)
         return self
+
+    @model_validator(mode="after")
+    def _validate_topics(self) -> AppConfig:
+        check_topics(self.topics)
+        if self.pipeline.evening_stories_per_topic_min * len(self.topics) > self.pipeline.evening_deep_max_total:
+            raise ValueError("evening_stories_per_topic_min * number of topics must be <= evening_deep_max_total")
+        return self
+
+    def activate(self) -> None:
+        """Apply the settings every layer reads directly: topics, time zone and briefing times."""
+        cfg = self.pipeline
+        configure_topics(self.topics)
+        configure_clock(
+            cfg.time_zone,
+            morning=(cfg.morning_brief_hour_uk, cfg.morning_brief_minute_uk),
+            evening=(cfg.daily_digest_hour_uk, cfg.daily_digest_minute_uk),
+        )
 
     def build_alias_lookup(self) -> dict[str, AliasEntry]:
         """Return lowercase alias -> AliasEntry dictionary for O(1) L3 lookup."""

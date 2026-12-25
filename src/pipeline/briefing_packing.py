@@ -7,7 +7,8 @@ import logging
 import secrets
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS, TOPIC_FALLBACK
+from src.common.issue_clock import issue_time
+from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK
 from src.common.text_norm import scrub_untrusted_tags, wrap_untrusted
 from src.common.time_utils import ms_to_iso_uk
 from src.pipeline.prompts import _READABLE_ZH_STYLE, _system_guard
@@ -46,7 +47,7 @@ def _pack_item(
         "score": row.get("importance_score"),
         "source_id": _safe(row.get("source_id"), 80),
         "source_type": _safe(row.get("source_type"), 40),
-        "published_uk": _uk(row.get("published_at_ms")),
+        "published_local": _uk(row.get("published_at_ms")),
         "url": _safe(row.get("url"), 400),
         "storyline_key": _safe(row.get("storyline_key"), 80),
     }
@@ -174,7 +175,7 @@ def build_brief_story_prompts(
         if follow_up else ""
     )
     user = (
-        f"Write one compact brief for the {uk_date} 20:00 UK Evening Digest, topic '{topic}'. "
+        f"Write one compact brief for the {uk_date} {issue_time('evening')} Evening Digest, topic '{topic}'. "
         f"{_READABLE_ZH_STYLE} "
         "Condense ONLY the provided entries into a brief of at most 5 sentences "
         "(<=5 句, 5 sentences): use only concrete facts, numbers and dates that literally "

@@ -6,7 +6,8 @@ import json
 import unittest
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS, EveningStoryPlanItem
+from src.common.schemas import EveningStoryPlanItem
+from src.common.topics import ACTIVE_TOPICS
 from src.pipeline.briefing_prompts import (
     _pack_entries,
     _pack_entries_fair,

@@ -11,22 +11,20 @@ import logging
 import re
 from typing import Any
 
+from src.common.issue_clock import issue_time
+from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK, TOPIC_LABELS, TOPIC_LABELS_EN
 from src.pipeline.evidence import evidence_labels
 from src.pipeline.html_blocks import (
     _as_int, _esc, _get, _render_figures, _render_positions, _render_primary,
     safe_http_url, source_label_from_url,
 )
 from src.pipeline.html_i18n import (
-    TOPIC_LABELS_EN, Loc, format_en_masthead_date, format_prior_labels, section_count_en,
+    Loc, format_en_masthead_date, format_prior_labels, section_count_en,
 )
 from src.pipeline.html_styles import EDITORIAL_CSS, EDITORIAL_JS
 
 logger = logging.getLogger(__name__)
 
-TOPIC_LABELS: dict[str, str] = {
-    "headlines": "全球头条", "politics": "美英欧中政治",
-    "finance": "金融与宏观", "tech_ai": "AI 与互联网"}
-TOPIC_ORDER: tuple[str, ...] = ("headlines", "politics", "finance", "tech_ai")
 _PARTS_SPLIT = re.compile(r"\n+")
 _ZH_ONLY = Loc()
 _PHOTO_URI_RE = re.compile(r"^data:image/webp;base64,[A-Za-z0-9+/=]+$")
@@ -60,8 +58,8 @@ def format_cn_masthead_date(uk_date: str, edition: str) -> str:
     return f"{year} 年 {month} 月 {day} 日 · {suffix}"
 
 def _topic_of(story: dict[str, Any]) -> str:
-    topic = str(story.get("topic") or "headlines")
-    return topic if topic in TOPIC_LABELS else "headlines"
+    topic = str(story.get("topic") or TOPIC_FALLBACK)
+    return topic if topic in ACTIVE_TOPICS else TOPIC_FALLBACK
 
 def _blocks(story: dict[str, Any]) -> dict[str, Any]:
     """Normalise an ``EveningVisualBlocks`` model or dict into a plain dict."""
@@ -309,7 +307,7 @@ def _section_block(loc: Loc, topic: str, story_html: list[str], count_html: str)
             f"{''.join(story_html)}</section>")
 
 def _group(stories: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    grouped: dict[str, list[dict[str, Any]]] = {topic: [] for topic in TOPIC_ORDER}
+    grouped: dict[str, list[dict[str, Any]]] = {topic: [] for topic in ACTIVE_TOPICS}
     for story in stories:
         if isinstance(story, dict):
             grouped[_topic_of(story)].append(story)
@@ -399,7 +397,7 @@ def render_morning_html(*, run_key: str, target_date: str, sections: list[dict[s
                         stories: list[dict[str, Any]], entries_by_id: dict[int, dict[str, Any]],
                         funnel_stats: dict[str, Any] | None, font_css: str,
                         translations_by_code: dict[str, dict[str, Any]] | None = None) -> str:
-    """Render the 07:15 UK morning briefing as a self-contained HTML document."""
+    """Render the morning briefing as a self-contained HTML document."""
     entries, loc = entries_by_id or {}, Loc(translations_by_code)
     grouped: list[tuple[str, list[dict[str, Any]], str, list[str]]] = []
     index = 0
@@ -433,7 +431,7 @@ def render_morning_html(*, run_key: str, target_date: str, sections: list[dict[s
                                   loc.ui(f"{len(items)} 条", section_count_en(len(items))))
                    for topic, items, _, rendered in grouped)
     total = sum(count for _, count in counts)
-    sub_parts = "<span>07:15 UK</span>"
+    sub_parts = f"<span>{issue_time('morning')}</span>"
     return _document(
         loc=loc, edition="morning", target_date=target_date, sub_parts=sub_parts,
         highlights=_highlights_html(highlight_rows, entries, "morning", loc), nav=_nav_html(counts, loc),
@@ -445,7 +443,7 @@ def render_evening_html(*, run_key: str, target_date: str, stories: list[dict[st
                         font_css: str, photos_by_code: dict[str, dict[str, Any]] | None = None,
                         translations_by_code: dict[str, dict[str, Any]] | None = None,
                         photo_captions_en: dict[str, str] | None = None) -> str:
-    """Render the 20:00 UK evening dossier as a self-contained HTML document."""
+    """Render the evening dossier as a self-contained HTML document."""
     entries, loc = entries_by_id or {}, Loc(translations_by_code, photo_captions_en)
     photos = photos_by_code or {}
     flat = [story for story in (stories or []) if isinstance(story, dict)]
@@ -468,7 +466,7 @@ def render_evening_html(*, run_key: str, target_date: str, stories: list[dict[st
         sections.append(_section_block(loc, topic, rendered, count_html))
         total += len(rows)
     counts = [(topic, len(rows)) for topic, rows in grouped]
-    sub_parts = "<span>20:00 UK</span>"
+    sub_parts = f"<span>{issue_time('evening')}</span>"
     return _document(
         loc=loc, edition="evening", target_date=target_date, sub_parts=sub_parts,
         highlights=_highlights_html(flat, entries, "evening", loc), nav=_nav_html(counts, loc),

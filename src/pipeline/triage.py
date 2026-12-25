@@ -8,7 +8,8 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from src.common.schemas import TOPIC_FALLBACK, TriageBatchResult, TriageResult
+from src.common.schemas import TriageBatchResult, TriageResult
+from src.common.topics import TOPIC_FALLBACK
 from src.common.text_norm import sample_triage_text
 from src.pipeline.llm_client import LLMClient, SchemaValidationError
 from src.pipeline.prompts import build_triage_batch_prompts, build_triage_prompts

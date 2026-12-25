@@ -1,4 +1,8 @@
-"""Bi-temporal UTC epoch millisecond helpers and Europe/London conversion."""
+"""UTC epoch millisecond helpers and conversion to the hub's configured time zone.
+
+Function names keep their historical ``uk`` prefix, like the ``uk_date`` columns they fill. The zone
+is Europe/London unless ``pipeline.time_zone`` says otherwise.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +10,19 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
-UK_TZ = ZoneInfo("Europe/London")
+DEFAULT_TIME_ZONE = "Europe/London"
+_zone = ZoneInfo(DEFAULT_TIME_ZONE)
+
+
+def set_time_zone(name: str) -> None:
+    """Set the zone used for issue dates, schedules and displayed times in this process."""
+    global _zone
+    _zone = ZoneInfo(name)
+
+
+def time_zone_name() -> str:
+    """Return the configured IANA zone name."""
+    return _zone.key
 
 
 def now_utc_ms() -> int:
@@ -20,8 +36,8 @@ def ms_to_utc_dt(ms: int) -> datetime:
 
 
 def ms_to_uk_dt(ms: int) -> datetime:
-    """Convert UTC epoch milliseconds to a Europe/London datetime."""
-    return ms_to_utc_dt(ms).astimezone(UK_TZ)
+    """Convert UTC epoch milliseconds to a datetime in the hub's time zone."""
+    return ms_to_utc_dt(ms).astimezone(_zone)
 
 
 def ms_to_utc_date(ms: int) -> str:
@@ -30,19 +46,19 @@ def ms_to_utc_date(ms: int) -> str:
 
 
 def ms_to_uk_date(ms: int) -> str:
-    """Format UTC epoch milliseconds as YYYY-MM-DD in Europe/London."""
+    """Format UTC epoch milliseconds as YYYY-MM-DD in the hub's time zone."""
     return ms_to_uk_dt(ms).strftime("%Y-%m-%d")
 
 
 def ms_to_uk_week_key(ms: int) -> str:
-    """Format UTC epoch milliseconds as ISO week key YYYY-Www in Europe/London."""
+    """Format UTC epoch milliseconds as ISO week key YYYY-Www in the hub's time zone."""
     iso_year, iso_week, _ = ms_to_uk_dt(ms).isocalendar()
     return f"{iso_year}-W{iso_week:02d}"
 
 
 def uk_local_ms(uk_date: str, hour: int, minute: int) -> int:
-    """Return UTC epoch ms for a wall-clock time on a Europe/London calendar day."""
-    local = datetime.fromisoformat(uk_date).replace(hour=hour, minute=minute, tzinfo=UK_TZ)
+    """Return UTC epoch ms for a wall-clock time on a calendar day in the hub's time zone."""
+    local = datetime.fromisoformat(uk_date).replace(hour=hour, minute=minute, tzinfo=_zone)
     return int(local.timestamp() * 1000)
 
 
@@ -62,7 +78,7 @@ def ms_to_iso_utc(ms: int) -> str:
 
 
 def ms_to_iso_uk(ms: int) -> str:
-    """Format UTC epoch milliseconds as readable UK local timestamp."""
+    """Format UTC epoch milliseconds as a readable local timestamp."""
     return ms_to_uk_dt(ms).strftime("%Y-%m-%d %H:%M %Z")
 
 

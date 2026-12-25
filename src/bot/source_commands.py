@@ -9,10 +9,11 @@ from urllib.parse import urlsplit
 
 from src.bot.replies import Button, Buttons, CommandPlan, in_rows
 from src.collectors.base import FetchError, SSRFError
-from src.common.schemas import ACTIVE_TOPICS, CollectedItem, SourceHealthRecord
+from src.common.schemas import CollectedItem, SourceHealthRecord
+from src.common.topics import ACTIVE_TOPICS, TOPIC_LABELS
 from src.common.time_utils import ms_to_iso_uk, now_utc_ms
 from src.config import SourceConfig
-from src.pipeline.digest_synthesizer import TOPIC_LABELS, format_html_link, split_telegram_html
+from src.pipeline.digest_synthesizer import format_html_link, split_telegram_html
 from src.source_registry import ManagedSource, SourceRegistry
 
 _PAGE_SIZE = 10

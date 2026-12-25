@@ -6,14 +6,13 @@ import logging
 from collections.abc import Iterable
 from typing import Any
 
+from src.common.topics import topic_priority
 from src.common.story_match import entity_tokens, is_same_event, previous_issue_key
 
 logger = logging.getLogger(__name__)
 
 MEMORY_DAYS = 14
 MAX_MEMORY_ROWS = 60
-# Fallback topic priority: politics > finance > tech_ai > headlines (lower wins).
-TOPIC_PRIORITY: dict[str, int] = {"politics": 0, "finance": 1, "tech_ai": 2, "headlines": 3}
 
 
 def _field(item: Any, name: str, default: Any = None) -> Any:
@@ -239,7 +238,8 @@ def _rank_key(item: Any, entries_by_id: dict[int, dict[str, Any]]) -> tuple[int,
     tier_rank = 0 if str(_field(item, "tier", "deep") or "deep").lower() != "brief" else 1
     score = _item_score(item, entries_by_id)
     topic = str(_field(item, "topic", "") or "")
-    return tier_rank, -score, TOPIC_PRIORITY.get(topic, 99)
+    order = topic_priority()
+    return tier_rank, -score, order.index(topic) if topic in order else 99
 
 
 def dedupe_in_run(

@@ -14,10 +14,6 @@ from typing import Any
 
 from src.pipeline.html_blocks import _as_int, _esc, _link, bi_block, source_label_from_url
 
-TOPIC_LABELS_EN: dict[str, str] = {
-    "headlines": "Global Headlines", "politics": "US·UK·EU·China Politics",
-    "finance": "Finance & Macro", "tech_ai": "AI & Tech",
-}
 LANG_ICON_SVG = (
     '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">'
     '<circle cx="8" cy="8" r="6.5"/><ellipse cx="8" cy="8" rx="3" ry="6.5"/>'

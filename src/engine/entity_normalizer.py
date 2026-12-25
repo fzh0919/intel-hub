@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from src.common.entity_ids import canonical_entity_id
-from src.common.schemas import TOPIC_FALLBACK, EntityExtraction, NormalizedEntity
+from src.common.schemas import EntityExtraction, NormalizedEntity
+from src.common.topics import TOPIC_FALLBACK
 from src.config import AliasEntry
 
 _AMBIGUOUS_TICKER_WORDS = frozenset({

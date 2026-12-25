@@ -1,4 +1,4 @@
-"""Stage 3A 07:15 UK Morning Brief synthesis, story persistence, and Telegram rendering (L4)."""
+"""Stage 3A Morning Brief synthesis, story persistence, and Telegram rendering (L4)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS, MorningSectionSummary
+from src.common.issue_clock import issue_time
+from src.common.schemas import MorningSectionSummary
+from src.common.topics import ACTIVE_TOPICS, TOPIC_LABELS
 from src.common.time_utils import now_utc_ms
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
 from src.engine.event_pool import with_related
@@ -18,7 +20,7 @@ from src.pipeline.briefing_html import (
     build_funnel_stats, render_morning_issue,
 )
 from src.pipeline.digest_synthesizer import (
-    TOPIC_LABELS, _normalize_run_key, _resume_existing_digest,
+    _normalize_run_key, _resume_existing_digest,
 )
 from src.pipeline.drafts import IssueDraft
 from src.storage.db.state_repo import StateRepo
@@ -315,9 +317,9 @@ async def _empty_morning_result(
     *, run_key: str, target_date: str, window_start_ms: int, ref_ms: int,
     digest_min_score: int, window_hours: int, digest_repo: Any, markdown_archive: Any,
 ) -> dict[str, Any]:
-    quiet_md = f"# Intel Hub Morning Brief — {run_key} (07:15 UK)\n\n过去 {window_hours} 小时暂无达到阈值（score >= {digest_min_score}）的高信号更新。\n"
+    quiet_md = f"# Intel Hub Morning Brief — {run_key} ({issue_time('morning')})\n\n过去 {window_hours} 小时暂无达到阈值（score >= {digest_min_score}）的高信号更新。\n"
     archive_path = markdown_archive.write_daily(run_key, quiet_md)
-    chunks = [f"<b>早报速览 · {_esc(target_date)} (07:15 UK)</b>\n过去 {window_hours} 小时暂无高信号更新。"]
+    chunks = [f"<b>早报速览 · {_esc(target_date)} ({issue_time('morning')})</b>\n过去 {window_hours} 小时暂无高信号更新。"]
     await digest_repo.commit_synthesized_digest(
         uk_date=run_key, window_start_ms=window_start_ms, window_end_ms=ref_ms,
         entry_ids=[], digest_markdown=quiet_md, archive_path=str(archive_path),
@@ -417,7 +419,7 @@ async def run_morning_brief(
     fonts_dir: Path | None = None, raw_repo: Any | None = None,
     html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None,
 ) -> dict[str, Any]:
-    """Run the 07:15 UK Morning Brief without stamping intel_entries.digest_id."""
+    """Run the Morning Brief without stamping intel_entries.digest_id."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
     run_key, target_date = _normalize_run_key(uk_date, ref_ms, "-am")
     resumed = _resume_existing_digest(await digest_repo.get_digest(run_key), run_key)

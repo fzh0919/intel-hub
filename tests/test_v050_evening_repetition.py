@@ -5,7 +5,8 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS, BriefStorySummary, EveningStoryPlanItem
+from src.common.schemas import BriefStorySummary, EveningStoryPlanItem
+from src.common.topics import ACTIVE_TOPICS
 from src.pipeline.briefing_packing import build_brief_story_prompts
 from src.pipeline.evening_briefs import (
     _pop_upgradeable, brief_one, normalize_plan,

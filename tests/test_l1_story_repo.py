@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.common.schemas import TOPIC_FALLBACK, IntelExtractionResult
+from src.common.schemas import IntelExtractionResult
+from src.common.topics import TOPIC_FALLBACK
 from src.common.time_utils import parse_datetime_to_ms
 from src.storage.db.core import IntelDatabase
 from src.storage.db.digest_repo import DigestRepo

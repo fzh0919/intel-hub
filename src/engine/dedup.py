@@ -6,7 +6,8 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
-from src.common.schemas import TOPIC_FALLBACK, CollectedItem, IngestItemRequest
+from src.common.schemas import CollectedItem, IngestItemRequest
+from src.common.topics import TOPIC_FALLBACK
 from src.common.text_norm import compute_content_hash
 from src.common.time_utils import now_utc_ms
 from src.common.url_norm import hash_canonical_url

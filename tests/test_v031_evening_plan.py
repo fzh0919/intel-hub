@@ -8,8 +8,9 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from src.common.schemas import ACTIVE_TOPICS, EveningStoryPlanItem
-from src.config import PipelineConfig
+from src.common.schemas import EveningStoryPlanItem
+from src.common.topics import ACTIVE_TOPICS
+from src.config import AppConfig, PipelineConfig
 from src.pipeline.evening_briefs import normalize_plan
 from src.pipeline.morning_digest import _truncate_sentence  # noqa: F401  (re-export guard)
 from src.pipeline.digest_synthesizer import _safe_progress  # noqa: F401
@@ -202,9 +203,9 @@ class TestEveningPlan(unittest.TestCase):
 class TestEveningConfigGuard(unittest.TestCase):
     def test_r3_min_times_topics_over_deep_cap_rejected(self) -> None:
         with self.assertRaises(ValidationError):
-            PipelineConfig(evening_stories_per_topic_min=3, evening_deep_max_total=10)
+            AppConfig(pipeline=PipelineConfig(evening_stories_per_topic_min=3, evening_deep_max_total=10))
         # boundary: min * 4 == cap is accepted
-        PipelineConfig(evening_stories_per_topic_min=2, evening_deep_max_total=10)
+        AppConfig(pipeline=PipelineConfig(evening_stories_per_topic_min=2, evening_deep_max_total=10))
 
 
 CUTOFF_MS = 1_765_267_200_000

@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from src.common.schemas import TOPIC_FALLBACK, CollectedItem, SourceHealthRecord, TopicType
+from src.common.schemas import CollectedItem, SourceHealthRecord
+from src.common.topics import TOPIC_FALLBACK, TopicType
 from src.common.time_utils import now_utc_ms
 from src.config import SourceConfig
 from src.collectors.base import (

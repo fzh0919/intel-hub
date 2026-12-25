@@ -324,6 +324,7 @@ async def run_forever(*, no_bot: bool = False) -> None:
     settings = load_settings()
     configure_logging(settings.secret_values())
     app_config = load_app_config(settings.INTEL_CONFIG_PATH)
+    app_config.activate()
     app = IntelHubApp(settings, app_config, no_bot=no_bot)
     stop_event = asyncio.Event()
 

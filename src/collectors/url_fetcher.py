@@ -12,7 +12,8 @@ import httpx
 from bs4 import BeautifulSoup
 from trafilatura import extract
 
-from src.common.schemas import TOPIC_FALLBACK, CollectedItem, SourceType, TopicType
+from src.common.schemas import CollectedItem, SourceType
+from src.common.topics import TOPIC_FALLBACK, TopicType
 from src.common.text_norm import is_antibot_or_too_short, truncate_head_mid_tail
 from src.common.time_utils import now_utc_ms, parse_datetime_to_ms
 from src.collectors.base import MAX_COLLECTED_CHARS, FetchError, settle_published_ms

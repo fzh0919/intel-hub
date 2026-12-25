@@ -1071,7 +1071,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("Current reference time: 2026-12-06 14:32 GMT", t_sys)
         self.assertIn("2026-12-06 14:32 UTC", t_sys)
-        self.assertIn("published_uk: 2026-12-06 13:32 GMT", t_usr)
+        self.assertIn("published_local: 2026-12-06 13:32 GMT", t_usr)
 
         q_sys, _ = build_qa_prompts("今天有什么新闻", [], now_ms=fixed_ms)
         self.assertIn("Current reference time: 2026-12-06 14:32 GMT", q_sys)

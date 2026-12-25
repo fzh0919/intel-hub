@@ -8,7 +8,8 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 
-from src.common.schemas import TOPIC_FALLBACK, VALID_TOPICS, CollectedItem, TopicType
+from src.common.schemas import CollectedItem
+from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK, TopicType
 from src.common.time_utils import now_utc_ms, parse_datetime_to_ms
 from src.config import SourceConfig
 
@@ -72,7 +73,7 @@ def compute_cooldown_ms(
 
 def topic_or_default(topic: str, default: TopicType = TOPIC_FALLBACK) -> TopicType:
     """Return a configured topic when it is a known one."""
-    return topic if topic in VALID_TOPICS else default  # type: ignore[return-value]
+    return topic if topic in ACTIVE_TOPICS else default  # type: ignore[return-value]
 
 
 def settle_published_ms(published_ms: int | None, now_ms: int) -> tuple[int, bool]:

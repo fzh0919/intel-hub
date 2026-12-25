@@ -8,9 +8,10 @@ from collections.abc import Sequence
 from typing import Any
 
 from src.common.date_window import find_date_window
-from src.common.schemas import ACTIVE_TOPICS, MapChunkResult
+from src.common.schemas import MapChunkResult
+from src.common.topics import hub_scope, topic_guide, topics_enum
 from src.common.text_norm import sample_triage_text, scrub_untrusted_tags, wrap_untrusted
-from src.common.time_utils import ms_to_iso_uk, ms_to_iso_utc, now_utc_ms
+from src.common.time_utils import ms_to_iso_uk, ms_to_iso_utc, time_zone_name, now_utc_ms
 
 
 _READABLE_ZH_STYLE = (
@@ -28,7 +29,6 @@ _READABLE_ZH_STYLE = (
     "Always leave a space between Chinese characters/punctuation and bare domain names (e.g. `： example.com`)."
 )
 
-_TOPICS_ENUM = "|".join(ACTIVE_TOPICS)
 
 _SCORING_RUBRIC = (
     "Scoring rubric (importance_score, 1-10):\n"
@@ -64,7 +64,7 @@ def _system_guard(
     if include_time:
         ts_ms = now_ms if now_ms is not None else now_utc_ms()
         time_line = (
-            f"Current reference time: {ms_to_iso_uk(ts_ms)} (Europe/London) | "
+            f"Current reference time: {ms_to_iso_uk(ts_ms)} ({time_zone_name()}) | "
             f"{ms_to_iso_utc(ts_ms)}. Use this as 'today/now' when judging recency and relative dates.\n"
         )
     return (
@@ -84,7 +84,7 @@ def _triage_item(
     pub_line = ""
     if published_at_ms is not None:
         est_flag = " (estimated_date)" if published_at_estimated else ""
-        pub_line = f"published_uk: {ms_to_iso_uk(published_at_ms)}{est_flag}\n"
+        pub_line = f"published_local: {ms_to_iso_uk(published_at_ms)}{est_flag}\n"
     return (
         f"title: {scrub_untrusted_tags(title)}\n"
         f"author: {scrub_untrusted_tags(author or 'unknown')}\n"
@@ -94,11 +94,11 @@ def _triage_item(
     )
 
 
-_TRIAGE_TASK = (
-    "Score signal-to-noise value for a personal headlines / US-UK-EU-China politics / "
-    "finance / AI-internet intelligence hub. "
-    "Drop clickbait, spam, shallow fluff (keep=false, score<=5). "
-)
+def _triage_task() -> str:
+    return (
+        f"Score signal-to-noise value for a personal {hub_scope()} intelligence hub. {topic_guide()}"
+        "Drop clickbait, spam, shallow fluff (keep=false, score<=5). "
+    )
 
 
 def build_triage_prompts(
@@ -109,7 +109,6 @@ def build_triage_prompts(
     sampled_text: str,
     published_at_ms: int | None = None,
     published_at_estimated: bool = False,
-    valid_topics: tuple[str, ...] = ACTIVE_TOPICS,
     now_ms: int | None = None,
 ) -> tuple[str, str]:
     """Build Stage 1 triage system and user prompts."""
@@ -118,10 +117,10 @@ def build_triage_prompts(
         _triage_item(title, author, topic_hint, sampled_text, published_at_ms, published_at_estimated), nonce=nonce)
     schema = (
         '{"keep": bool, "importance_score": int(1-10), '
-        f'"topic": "{"|".join(valid_topics)}", "reason": str(<=300 chars)}}'
+        f'"topic": "{topics_enum()}", "reason": str(<=300 chars)}}'
     )
     system = _system_guard(nonce, schema, now_ms=now_ms)
-    return system, f"{_TRIAGE_TASK}{_SCORING_RUBRIC}\nAnalyze:\n{wrapped}"
+    return system, f"{_triage_task()}{_SCORING_RUBRIC}\nAnalyze:\n{wrapped}"
 
 
 def build_triage_batch_prompts(
@@ -143,11 +142,11 @@ def build_triage_batch_prompts(
     wrapped, _ = wrap_untrusted(json.dumps(items, ensure_ascii=False), nonce=nonce)
     schema = (
         '{"items": [{"item": int, "keep": bool, "importance_score": int(1-10), '
-        f'"topic": "{"|".join(ACTIVE_TOPICS)}", "reason": str(<=200 chars)}}]}}'
+        f'"topic": "{topics_enum()}", "reason": str(<=200 chars)}}]}}'
     )
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
-        f"{_TRIAGE_TASK}{_SCORING_RUBRIC}\n"
+        f"{_triage_task()}{_SCORING_RUBRIC}\n"
         f"Below are {len(rows)} unrelated items. Judge each one strictly on its own, by the same absolute scale as if "
         "it were the only one; do not rank them against each other. Return exactly one result per item number.\n"
         f"{wrapped}"
@@ -174,12 +173,12 @@ def build_extract_prompts(
         f"title: {scrub_untrusted_tags(title)}\n"
         f"author: {scrub_untrusted_tags(author or 'unknown')}\n"
         f"topic_hint: {topic_hint}\n"
-        f"published_uk: {pub_uk}{est_flag}\n\n"
+        f"published_local: {pub_uk}{est_flag}\n\n"
         f"{text}"
     )
     wrapped, _ = wrap_untrusted(payload, nonce=nonce)
     schema = (
-        f'{{"topic": "{_TOPICS_ENUM}", "importance_score": int(1-10), '
+        f'{{"topic": "{topics_enum()}", "importance_score": int(1-10), '
         '"stance": "BULLISH|BEARISH|NEUTRAL|MIXED|INFO", "title_zh": str(<=180), '
         '"summary_zh": str(<=3500), "key_claims": [str](<=10), '
         '"entities": [{"entity_type": "TICKER|COMPANY|MACRO|TECH|TOPIC", "name": str, '
@@ -189,8 +188,7 @@ def build_extract_prompts(
     system = _system_guard(nonce, schema, now_ms=now_ms)
     anchor = _score_anchor(triage_score)
     user = (
-        f"Extract structured intelligence for a personal headlines / US-UK-EU-China politics / "
-        f"finance / AI-internet hub. {_READABLE_ZH_STYLE} "
+        f"Extract structured intelligence for a personal {hub_scope()} hub. {topic_guide()}{_READABLE_ZH_STYLE} "
         "Include concrete numbers, dates, and rebuttals if present.\n"
         f"{_SCORING_RUBRIC}\n"
         + (f"{anchor}\n" if anchor else "")
@@ -241,13 +239,13 @@ def build_reduce_prompts(
     payload = (
         f"title: {scrub_untrusted_tags(title)}\n"
         f"topic_hint: {topic_hint}\n"
-        f"published_uk: {ms_to_iso_uk(published_at_ms)}\n"
+        f"published_local: {ms_to_iso_uk(published_at_ms)}\n"
         f"source_truncated: {truncated}\n"
         f"chunk_outputs: {serialized}"
     )
     wrapped, _ = wrap_untrusted(payload, nonce=nonce)
     schema = (
-        f'{{"topic": "{_TOPICS_ENUM}", "importance_score": int(1-10), '
+        f'{{"topic": "{topics_enum()}", "importance_score": int(1-10), '
         '"stance": "BULLISH|BEARISH|NEUTRAL|MIXED|INFO", "title_zh": str(<=180), '
         '"summary_zh": str(<=3500), "key_claims": [str](<=10), '
         '"entities": [{"entity_type": "TICKER|COMPANY|MACRO|TECH|TOPIC", "name": str, '
@@ -285,7 +283,7 @@ def build_digest_prompts(
                 "stance": row.get("stance", "INFO"),
                 "score": row.get("importance_score", 6),
                 "source_type": row.get("source_type", ""),
-                "published_uk": ms_to_iso_uk(int(row["published_at_ms"])),
+                "published_local": ms_to_iso_uk(int(row["published_at_ms"])),
                 "published_at_estimated": bool(row.get("published_at_estimated", False)),
             }
         )
@@ -324,7 +322,7 @@ def build_weekly_meta_prompts(
             "title_zh": scrub_untrusted_tags(str(row.get("title_zh", ""))),
             "summary_zh": scrub_untrusted_tags(str(row.get("summary_zh", ""))[:350]),
             "source_id": row.get("source_id", ""),
-            "published_uk": ms_to_iso_uk(int(row["published_at_ms"])),
+            "published_local": ms_to_iso_uk(int(row["published_at_ms"])),
         }
         for row in entries[:80]
     ]
@@ -344,8 +342,8 @@ def build_weekly_meta_prompts(
     )
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
-        f"Write the {week_key} Sunday weekly review for a personal headlines / US-UK-EU-China politics / "
-        f"finance / AI-internet intelligence hub: thread multi-day narrative shifts, recurring "
+        f"Write the {week_key} Sunday weekly review for a personal {hub_scope()} "
+        f"intelligence hub: thread multi-day narrative shifts, recurring "
         f"high-signal signals, and source signal-to-noise notes. {_READABLE_ZH_STYLE}\n"
         f"{wrapped}"
     )

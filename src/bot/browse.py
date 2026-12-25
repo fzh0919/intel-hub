@@ -8,11 +8,11 @@ from typing import Any
 
 from src.bot.replies import Button, Buttons, CommandPlan, in_rows
 from src.common.date_window import find_date_window
-from src.common.schemas import ACTIVE_TOPICS, VALID_TOPICS
+from src.common.topics import ACTIVE_TOPICS, TOPIC_LABELS
 from src.common.story_ref import parse_story_ref
 from src.common.time_utils import ms_to_uk_dt, now_utc_ms
 from src.pipeline.evidence import evidence_labels
-from src.pipeline.digest_synthesizer import TOPIC_LABELS, format_html_link, split_telegram_html
+from src.pipeline.digest_synthesizer import format_html_link, split_telegram_html
 
 _PAGE_SIZE = 6
 _EDITION_NAMES = {"morning": "早报", "evening": "晚报"}
@@ -54,7 +54,7 @@ class Browser:
     async def today(self, arg: str) -> CommandPlan:
         """List the items of the latest day that has a briefing, newest issue first."""
         topic = arg.strip().lower()
-        if topic and topic not in VALID_TOPICS:
+        if topic and topic not in ACTIVE_TOPICS:
             return CommandPlan(["用法：<code>/today</code> 或 <code>/today finance</code>"])
         stories = await self._query.list_latest_stories()
         if not stories:
@@ -151,8 +151,8 @@ class Browser:
         page_match = _PAGE_RE.match(words[0]) if words else None
         page = max(1, int(page_match.group(1))) if page_match else 1
         words = words[1:] if page_match else words
-        topic = next((word.lower() for word in words if word.lower() in VALID_TOPICS), None)
-        text = " ".join(word for word in words if word.lower() not in VALID_TOPICS)
+        topic = next((word.lower() for word in words if word.lower() in ACTIVE_TOPICS), None)
+        text = " ".join(word for word in words if word.lower() not in ACTIVE_TOPICS)
         if not text and topic is None:
             return CommandPlan([
                 "发关键词就能找旧闻，可以带上时间和主题：\n"

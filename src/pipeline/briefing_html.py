@@ -15,6 +15,7 @@ from html import escape as _html_escape
 from pathlib import Path
 from typing import Any
 
+from src.common.topics import TOPIC_LABELS
 from src.pipeline.font_subsetter import build_embedded_font_css
 from src.pipeline.html_blocks import safe_http_url
 from src.pipeline.html_i18n import format_prior_labels
@@ -30,10 +31,6 @@ logger = logging.getLogger(__name__)
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _UI_SUBSET_TEXT = "跟进 重大进展 前情 暂无隔夜新增 早 晚 ↻ 事实 多源印证（家） 单一来源 仅社区讨论 未复核 数字未能核对"
-TOPIC_LABELS: dict[str, str] = {
-    "headlines": "全球头条", "politics": "美英欧中政治",
-    "finance": "金融与宏观", "tech_ai": "AI 与互联网",
-}
 
 
 def format_prior_label(ref: str) -> str:

@@ -7,7 +7,8 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS, BriefStorySummary, EveningStoryPlanItem
+from src.common.schemas import BriefStorySummary, EveningStoryPlanItem
+from src.common.topics import ACTIVE_TOPICS, topic_cap
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
 from src.pipeline.drafts import IssueDraft
 from src.pipeline.briefing_packing import build_brief_story_prompts
@@ -213,7 +214,7 @@ def _fill_deep_rounds(
     while sum(len(rows) for rows in deep.values()) < deep_cap:
         topics = [
             topic for topic in ACTIVE_TOPICS
-            if len(deep[topic]) < deep_max_per_topic and _next_score(deep_q[topic], used, entries_by_id) >= 0
+            if len(deep[topic]) < topic_cap(topic, deep_max_per_topic) and _next_score(deep_q[topic], used, entries_by_id) >= 0
         ]
         if not topics:
             return
@@ -243,9 +244,9 @@ def _demote_remaining(
 def _fill_briefs(
     brief: dict[str, list[EveningStoryPlanItem]],
     brief_q: dict[str, list[EveningStoryPlanItem]],
-    used: set[int], *, deep_total: int, brief_max_per_topic: int, max_total: int,
+    used: set[int], *, deep: dict[str, list[EveningStoryPlanItem]], brief_max_per_topic: int, max_total: int,
 ) -> None:
-    budget = max(0, max_total - deep_total)
+    budget = max(0, max_total - sum(len(rows) for rows in deep.values()))
 
     def _taken() -> int:
         return sum(len(rows) for rows in brief.values())
@@ -255,7 +256,7 @@ def _fill_briefs(
         for topic in ACTIVE_TOPICS:
             if _taken() >= budget:
                 return
-            if len(brief[topic]) >= brief_max_per_topic:
+            if len(brief[topic]) >= topic_cap(topic, brief_max_per_topic + len(deep[topic])) - len(deep[topic]):
                 continue
             item = _pop_valid(brief_q[topic], used, tier="brief")
             if item is not None:
@@ -289,7 +290,7 @@ def normalize_plan(
     brief: dict[str, list[EveningStoryPlanItem]] = {topic: [] for topic in ACTIVE_TOPICS}
 
     for topic in ACTIVE_TOPICS:  # 1) guarantee round: first deep per topic
-        if sum(len(r) for r in deep.values()) >= deep_cap or len(deep[topic]) >= deep_max_per_topic:
+        if sum(len(r) for r in deep.values()) >= deep_cap or len(deep[topic]) >= topic_cap(topic, deep_max_per_topic):
             continue
         first = _pop_valid(deep_q[topic], used)
         if first is not None:
@@ -298,7 +299,7 @@ def normalize_plan(
     for topic in ACTIVE_TOPICS:  # 2) top up to min_per_topic per topic
         while (
             len(deep[topic]) < min_per_topic
-            and len(deep[topic]) < deep_max_per_topic
+            and len(deep[topic]) < topic_cap(topic, deep_max_per_topic)
             and sum(len(r) for r in deep.values()) < deep_cap
             and _top_up_one(topic, deep[topic], brief_q, sorted_rows, used, excluded, entries)
         ):
@@ -307,8 +308,7 @@ def normalize_plan(
     _fill_deep_rounds(deep, deep_q, used, entries_by_id=entries,
                       deep_max_per_topic=deep_max_per_topic, deep_cap=deep_cap)  # 3)
     _demote_remaining(deep_q, brief_q)  # 4) overflow deep -> brief queue front (not dropped)
-    deep_total = sum(len(r) for r in deep.values())
-    _fill_briefs(brief, brief_q, used, deep_total=deep_total,
+    _fill_briefs(brief, brief_q, used, deep=deep,
                  brief_max_per_topic=brief_max_per_topic, max_total=int(max_total))  # 5)
     return [item for topic in ACTIVE_TOPICS for item in (*deep[topic], *brief[topic])]
 

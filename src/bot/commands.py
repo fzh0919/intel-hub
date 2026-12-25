@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from src.common.issue_clock import zone_label
 from src.bot.assistant import Assistant
 from src.bot.browse import Browser, story_buttons
 from src.bot.conversation import Conversation, StateStore
@@ -16,7 +17,7 @@ from src.bot.replies import CommandPlan, RequestContext
 from src.bot.source_commands import SourceCommands, subscribe_button
 from src.briefing_service import BriefingService, Edition
 from src.collectors.base import FetchError, SSRFError
-from src.common.schemas import TOPIC_FALLBACK, VALID_TOPICS, TopicType
+from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK, TopicType, topics_enum
 from src.common.time_utils import ms_to_iso_uk, ms_to_uk_date, now_utc_ms
 from src.source_registry import SourceRegistry
 from src.pipeline.digest_synthesizer import format_html_link, safe_http_url, split_telegram_html
@@ -31,7 +32,7 @@ _DIGEST_USAGE = (
 
 
 def _coerce_topic(raw: str | None) -> TopicType:
-    if raw and raw.strip().lower() in VALID_TOPICS:
+    if raw and raw.strip().lower() in ACTIVE_TOPICS:
         return raw.strip().lower()  # type: ignore[return-value]
     return TOPIC_FALLBACK
 
@@ -185,7 +186,7 @@ class BotCommands:
     async def _cmd_add(self, arg: str) -> CommandPlan:
         parts = arg.split()
         if not parts:
-            return CommandPlan(["用法：<code>/add &lt;url&gt; [headlines|politics|finance|tech_ai]</code>"])
+            return CommandPlan([f"用法：<code>/add &lt;url&gt; [{topics_enum()}]</code>"])
         text = await self._handle_add(parts[0], _coerce_topic(parts[1] if len(parts) > 1 else None))
         offer = self._sources is not None and safe_http_url(parts[0]) is not None
         return CommandPlan([text], buttons=[[subscribe_button(parts[0])]] if offer else [])
@@ -233,7 +234,7 @@ class BotCommands:
             suffix = "-am" if cleaned in {"am", "morning"} else "-pm"
             latest = await self._latest_saved_by_suffix(suffix)
             return await self._saved_digest_plan(latest, topic_filter=None)
-        topic_filter = cleaned if cleaned in VALID_TOPICS else None
+        topic_filter = cleaned if cleaned in ACTIVE_TOPICS else None
         if cleaned and topic_filter is None:
             return CommandPlan([_DIGEST_USAGE])
         latest = await self._query_service.get_latest_digest()
@@ -349,7 +350,7 @@ class BotCommands:
         snap = await self._rate_limiter.get_quota_snapshot()
         lines = [
             f"<b>LLM 配额状态 ({html.escape(str(snap['state']))})</b>",
-            f"• UTC 日期：<code>{html.escape(str(snap['utc_date']))}</code> (UK: <code>{html.escape(str(snap['uk_date']))}</code>)",
+            f"• UTC 日期：<code>{html.escape(str(snap['utc_date']))}</code> ({zone_label()}: <code>{html.escape(str(snap['uk_date']))}</code>)",
             f"• 请求数：{snap['requests_used']} / {snap['daily_request_budget']} "
             f"(通用剩余 {snap['general_remaining_requests']} · 预留剩余 {snap['reserved_remaining_requests']})",
             f"• Token：{snap['tokens_used']:,} / {snap['daily_token_budget']:,} "

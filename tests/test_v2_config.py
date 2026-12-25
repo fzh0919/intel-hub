@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from src.common.schemas import ACTIVE_TOPICS
+from src.common.topics import ACTIVE_TOPICS
 from src.config import PipelineConfig, load_app_config
 from src.version import PROMPT_VERSION
 
@@ -22,18 +22,13 @@ class TestV2Config(unittest.TestCase):
         cls.enabled = [s for s in cls.cfg.sources if s.enabled]
 
     def test_retired_topics_removed_from_taxonomy_and_prompts(self) -> None:
-        from typing import get_args
-
         from src.bot.commands import _coerce_topic as coerce_bot_topic
-        from src.common.schemas import VALID_TOPICS, TopicType
+        from src.common.topics import ACTIVE_TOPICS, topics_enum
         from src.pipeline.extractor import _coerce_topic as coerce_extract_topic
-        from src.pipeline.prompts import _TOPICS_ENUM
 
-        self.assertEqual(VALID_TOPICS, frozenset(ACTIVE_TOPICS))
-        self.assertEqual(set(get_args(TopicType)), set(ACTIVE_TOPICS))
         for retired in OLD_TOPIC_LITERALS:
-            self.assertNotIn(retired, _TOPICS_ENUM)
-            self.assertNotIn(retired, VALID_TOPICS)
+            self.assertNotIn(retired, topics_enum())
+            self.assertNotIn(retired, ACTIVE_TOPICS)
         self.assertEqual(coerce_extract_topic("general"), "headlines")
         self.assertEqual(coerce_bot_topic("uk_life"), "headlines")
 

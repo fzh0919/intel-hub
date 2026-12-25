@@ -4,16 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.common.schemas import (
-    TOPIC_FALLBACK,
-    VALID_TOPICS,
-    EntityExtraction,
-    IntelExtractionResult,
-    MapChunkResult,
-    NormalizedEntity,
-    StanceType,
-    TopicType,
-)
+from src.common.schemas import EntityExtraction, IntelExtractionResult, MapChunkResult, NormalizedEntity, StanceType
+from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK, TopicType
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
 from src.pipeline.llm_client import LLMClient, SchemaValidationError, TransientLLMError
 from src.pipeline.prompts import (
@@ -142,7 +134,7 @@ def deterministic_reduce_fallback(
 
 
 def _coerce_topic(raw_topic: str | None) -> TopicType:
-    if raw_topic in VALID_TOPICS:
+    if raw_topic in ACTIVE_TOPICS:
         return raw_topic  # type: ignore[return-value]
     return TOPIC_FALLBACK  # type: ignore[return-value]
 

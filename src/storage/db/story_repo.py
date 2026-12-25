@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
-from src.common.schemas import TOPIC_FALLBACK
+from src.common.topics import TOPIC_FALLBACK
 from src.common.time_utils import now_utc_ms
 from src.storage.db.core import IntelDatabase
 from src.storage.db.entity_repo import EntityRepo

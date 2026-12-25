@@ -10,7 +10,7 @@ from typing import Any, Protocol
 from aiohttp import web
 
 from src.api.auth import ApiError
-from src.common.schemas import VALID_TOPICS
+from src.common.topics import ACTIVE_TOPICS
 from src.engine.query_service import QueryService
 
 logger = logging.getLogger(__name__)
@@ -86,7 +86,7 @@ def _make_intel_handler(query_service: QueryService):
     async def handle_intel_search(request: web.Request) -> web.Response:
         q_params = request.query
         topic = q_params.get("topic") or None
-        if topic is not None and topic not in VALID_TOPICS:
+        if topic is not None and topic not in ACTIVE_TOPICS:
             raise ApiError(400, "INVALID_PAYLOAD", f"Invalid topic '{topic}'")
 
         entity_type = q_params.get("entity_type") or None

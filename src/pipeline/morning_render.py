@@ -5,8 +5,10 @@ from __future__ import annotations
 import html
 from typing import Any
 
+from src.common.issue_clock import issue_time
+from src.common.topics import TOPIC_LABELS
 from src.pipeline.briefing_html import (
-    TOPIC_LABELS, format_follow_up_line, format_html_link, format_prior_label, safe_http_url, split_telegram_html,
+    format_follow_up_line, format_html_link, format_prior_label, safe_http_url, split_telegram_html,
 )
 from src.pipeline.evening_render import _esc, is_ordinary_follow_up
 from src.pipeline.evidence import evidence_labels
@@ -66,7 +68,7 @@ def _render_chunks(
     target_date: str, sections: list[dict[str, Any]],
     entries_by_id: dict[int, dict[str, Any]], degraded_topics: list[str],
 ) -> list[str]:
-    header = f"<b>早报速览 · {_esc(target_date)} (07:15 UK)</b>"
+    header = f"<b>早报速览 · {_esc(target_date)} ({issue_time('morning')})</b>"
     if degraded_topics:
         labels = "、".join(_esc(TOPIC_LABELS.get(topic, topic)) for topic in degraded_topics)
         header += f"\n<i>⚠️ 以下板块为降级摘要：{labels}</i>"
@@ -127,7 +129,7 @@ def _markdown_refs(item: dict[str, Any], entries_by_id: dict[int, dict[str, Any]
 def _render_markdown(
     run_key: str, sections: list[dict[str, Any]], entries_by_id: dict[int, dict[str, Any]]
 ) -> str:
-    lines = [f"# Intel Hub Morning Brief — {run_key} (07:15 UK)", ""]
+    lines = [f"# Intel Hub Morning Brief — {run_key} ({issue_time('morning')})", ""]
     for section in sections:
         label = TOPIC_LABELS.get(section["topic"], section["topic"])
         lines.extend([f"## {label} (`{section['topic']}`)", ""])

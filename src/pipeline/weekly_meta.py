@@ -1,4 +1,4 @@
-"""Stage 4 Sunday 21:30 UK weekly trajectory meta-review (L4)."""
+"""Stage 4 weekly trajectory meta-review (L4)."""
 
 from __future__ import annotations
 

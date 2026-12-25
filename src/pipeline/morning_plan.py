@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS, MorningPlan
+from src.common.schemas import MorningPlan
+from src.common.topics import ACTIVE_TOPICS, topic_cap, topic_priority
 from src.common.story_match import is_same_event, previous_issue_key
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
 from src.pipeline.briefing_prompts import build_morning_plan_prompts
@@ -17,7 +18,6 @@ PLANNER_FAILURES = (
 )
 MAX_STORIES_PER_TOPIC = 5
 # Higher priority wins when the same event is placed in more than one topic.
-_TOPIC_PRIORITY_ORDER = ("politics", "finance", "tech_ai", "headlines")
 
 
 def _drop(run_key: str, reason: str, headline: str) -> None:
@@ -106,10 +106,11 @@ def _order_cap_and_code(
         normal = [story for story in group if not is_ordinary_follow_up(story)]
         follows = [story for story in group if is_ordinary_follow_up(story)]
         ordered = normal + follows
-        for extra in ordered[MAX_STORIES_PER_TOPIC:]:
+        cap = topic_cap(topic, MAX_STORIES_PER_TOPIC)
+        for extra in ordered[cap:]:
             _drop(run_key, "topic_cap", str(extra.get("headline_hint") or ""))
             skipped += 1
-        by_topic[topic] = ordered[:MAX_STORIES_PER_TOPIC]
+        by_topic[topic] = ordered[:cap]
     total = 0
     for topic in ACTIVE_TOPICS:
         kept: list[dict[str, Any]] = []
@@ -221,7 +222,7 @@ def _merge_strict_clusters(
     by_topic: dict[str, list[dict[str, Any]]], run_key: str, merged_counter: list[int]
 ) -> list[dict[str, Any]]:
     clusters: list[dict[str, Any]] = []
-    for topic in _TOPIC_PRIORITY_ORDER:
+    for topic in topic_priority():
         for row in sorted(by_topic.get(topic) or [], key=_row_rank):
             signature = _entry_signature(row)
             headline = signature["headline"] or f"#{row.get('id')}"

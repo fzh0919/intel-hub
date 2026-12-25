@@ -6,14 +6,15 @@ import json
 import secrets
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS, TOPIC_FALLBACK, EveningStoryPlanItem
+from src.common.issue_clock import issue_time
+from src.common.schemas import EveningStoryPlanItem
+from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK, hub_scope, topic_guide, topic_priority, topics_enum
 from src.common.text_norm import wrap_untrusted
 from src.pipeline.briefing_packing import (  # noqa: F401  (re-exported for callers/tests)
     _pack_entries, _pack_entries_fair, _safe, _uk, build_brief_story_prompts,
 )
 from src.pipeline.prompts import _READABLE_ZH_STYLE, THIN_EVIDENCE_RULE, THIN_EVIDENCE_SCHEMA, _system_guard
 PLAIN_READABLE_ZH_STYLE = _READABLE_ZH_STYLE
-_TOPICS_ENUM = "|".join(ACTIVE_TOPICS)
 _FILLER_BAN = (
     "NEVER begin any summary or paragraph with formulaic fillers like '结论先行：', '结论先说：', "
     "'结论很重。', '结果很直接：', '结论很直接：', or '关键是…'; lead directly with the concrete "
@@ -103,7 +104,7 @@ def build_morning_plan_prompts(
     max_total_stories: int = 16,
     now_ms: int | None = None,
 ) -> tuple[str, str]:
-    """Build the 07:15 UK cross-topic morning planning prompt (one synthesis call)."""
+    """Build the cross-topic morning planning prompt (one synthesis call)."""
     nonce = secrets.token_hex(6)
     candidates = [
         {
@@ -136,15 +137,15 @@ def build_morning_plan_prompts(
         '{"stories": [{"topic": "%s", "entry_ids": [int](<=10), '
         '"headline_hint": str(<=160), "storyline_key": str(<=80), '
         '"follow_up_of": str(<=60), "major_turn": bool}](<=%d)}'
-    ) % (_TOPICS_ENUM, max(1, int(max_total_stories)))
+    ) % (topics_enum(), max(1, int(max_total_stories)))
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
-        f"Plan the {uk_date} 07:15 UK Morning Brief from the overnight candidates and the "
+        f"Plan the {uk_date} {issue_time('morning')} Morning Brief from the overnight candidates and the "
         "reported_memory list (stories already reported in the last two weeks, the latest issues first). "
         "Report ONLY what is new overnight: existing events in reported_memory with no new facts are "
         "NOT shown. Each event appears AT MOST ONCE in the whole issue (across topics and within one "
-        "topic); place it in its most fitting topic, fallback priority politics > finance > tech_ai > "
-        "headlines. A continuing event with new facts is a follow-up: set follow_up_of to the exact "
+        "topic); place it in its most fitting topic, fallback priority "
+        f"{' > '.join(topic_priority())}. {topic_guide()}A continuing event with new facts is a follow-up: set follow_up_of to the exact "
         "reported_memory ref (one-line increment only). A major turning point may set major_turn=true "
         "(full story, increment first, with the prior ref). No minimum and no padding: a quiet day may "
         "be short; at most 5 stories per topic and at most "
@@ -200,8 +201,8 @@ def build_morning_topic_prompts(
     ) % (topic, topic)
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
-        f"Write the {uk_date} 07:15 UK Morning Brief topic '{topic}' for a personal headlines / "
-        "US-UK-EU-China politics / finance / AI-internet intelligence hub, covering only the "
+        f"Write the {uk_date} {issue_time('morning')} Morning Brief topic '{topic}' for a personal "
+        f"{hub_scope()} intelligence hub, covering only the "
         "assigned plan stories. "
         f"{PLAIN_READABLE_ZH_STYLE} "
         f"{_FILLER_BAN}{_NUMBER_RULE}"
@@ -237,7 +238,7 @@ def build_evening_selection_prompts(
     yesterday_stories: list[dict[str, Any]] | None = None,
     now_ms: int | None = None,
 ) -> tuple[str, str]:
-    """Build the 20:00 UK Evening Digest story-selection and search-query plan prompts."""
+    """Build the Evening Digest story-selection and search-query plan prompts."""
     nonce = secrets.token_hex(6)
     blocks = _pack_entries_fair(by_topic, budget=110_000, limit_per_topic=36, summary_chars=280)
     morning = [
@@ -276,15 +277,15 @@ def build_evening_selection_prompts(
         '"follow_up_of": str(<=60), "major_turn": bool, '
         '"fact_query": str(<=200), "community_query": str(<=200), "expert_query": str(<=200)}](<=%d), '
         '"quiet_reason": str(<=200)}'
-    ) % (_TOPICS_ENUM, per_topic_total)
+    ) % (topics_enum(), per_topic_total)
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
-        f"Build the {uk_date} 20:00 UK Evening Deep Digest story plan from today's unassigned items and "
+        f"Build the {uk_date} {issue_time('evening')} Evening Deep Digest story plan from today's unassigned items and "
         "this morning's brief. "
         f"{PLAIN_READABLE_ZH_STYLE} "
         "Cluster duplicate reports of the same event across sources into ONE story; never split one event "
         f"into two stories. Pick up to {max_per_topic} DEEP stories and up to {brief_max_per_topic} BRIEF "
-        f"stories per active topic (headlines, politics, finance, tech_ai), max {max_total} total and "
+        f"stories per active topic ({', '.join(ACTIVE_TOPICS)}), max {max_total} total and "
         f"<={per_topic_total} total; follow real news density and do "
         "not pad quiet topics with fluff. At most ONE high-signal github_rising item may be marked "
         "is_github_spotlight=true, and only inside tech_ai. Today's morning stories may be upgraded only "
@@ -413,7 +414,7 @@ def build_weekly_trajectory_prompts(
         '"watch_next_zh": str(<=600)}](<=8), "narrative_shifts": [str](<=8), '
         '"recurring_signals": [str](<=8), "source_quality_notes": [str](<=8), '
         '"summary_markdown": str(<=12000)}'
-    ) % _TOPICS_ENUM
+    ) % topics_enum()
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
         f"Write the {week_key} Sunday Weekly Trajectory Review. Thread multi-day stories across the week "

@@ -12,7 +12,7 @@ import httpx
 from pydantic import BaseModel, Field, model_validator
 
 from src.collectors.http_safe import build_safe_http_client
-from src.common.schemas import ACTIVE_TOPICS
+from src.common.topics import ACTIVE_TOPICS
 from src.common.text_norm import wrap_untrusted
 from src.pipeline.photo_fetcher import (
     PILLOW_AVAILABLE,

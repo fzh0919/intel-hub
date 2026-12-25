@@ -6,10 +6,12 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from src.common.issue_clock import issue_time
+from src.common.topics import ACTIVE_TOPICS, TOPIC_LABELS
 from src.pipeline.evidence import evidence_labels
 from src.pipeline.html_blocks import _esc
 from src.pipeline.html_renderer import (
-    TOPIC_LABELS, TOPIC_ORDER, _code_parts, _group, _is_ordinary_follow_up, _ranked_highlights, clean_ai_opener,
+    _code_parts, _group, _is_ordinary_follow_up, _ranked_highlights, clean_ai_opener,
 )
 
 _QUICK_READ_CHARS = 90
@@ -87,7 +89,7 @@ def render_concise_telegram_chunks(*, edition: str, target_date: str, stories: l
                                    entries_by_id: dict[int, dict[str, Any]] | None = None) -> list[str]:
     """Build the concise Telegram index message (auto-splitting at 3800 chars)."""
     label = "晨报速览" if edition == "morning" else "深度晚报"
-    when = "07:15 UK" if edition == "morning" else "20:00 UK"
+    when = issue_time(edition)
     header = f"<b>Intel Hub {label} · {_esc(target_date)} ({when})</b>"
     blocks: list[str] = []
     if degraded_topics:
@@ -95,7 +97,7 @@ def render_concise_telegram_chunks(*, edition: str, target_date: str, stories: l
         blocks.append(f"<i>⚠️ 以下板块为降级摘要：{names}</i>")
     blocks.extend(_quick_read(stories, edition, entries_by_id or {}))
     grouped = _group([story for story in (stories or []) if isinstance(story, dict)])
-    for topic in TOPIC_ORDER:
+    for topic in ACTIVE_TOPICS:
         rows = grouped.get(topic) or []
         if not rows:
             if edition == "morning":
