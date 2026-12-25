@@ -217,6 +217,15 @@ class DoctorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("LLM_FALLBACK_API_KEY", findings[1].fix)
         self.assertNotIn("sk-backup-key-123", str(findings[1]))
 
+    async def test_model_check_sends_the_session_header_a_relay_asks_for(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200 if request.headers.get("X-Session") else 400, json={})
+
+        for header, level in (("X-Session", "ok"), ("", "bad")):
+            findings = await doctor.check_models(
+                _settings(LLM_SESSION_HEADER=header), transport=httpx.MockTransport(handler))
+            self.assertEqual(findings[0].level, level)
+
     async def test_telegram_explains_a_chat_that_was_never_opened(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             if request.url.path.endswith("/getMe"):
