@@ -29,7 +29,7 @@ For sources Intel Hub cannot fetch itself (for example content that only exists 
 
 ## Checklist for a new source
 
-1. **Topic.** Set `topic_hint` to one of `headlines`, `politics`, `finance`, `tech_ai`.
+1. **Topic.** Set `topic_hint` to one of your [topics](./CONFIGURATION.md#topics); the built-in ones are `headlines`, `politics`, `finance` and `tech_ai`.
 2. **Feed works.** Open the feed URL and check it returns entries.
 3. **Text quality.** If entries are one-line teasers, try `fetch_full_text: true` and check `/status` after the next sweep.
 4. **Frequency.** Match `poll_interval_minutes` to how often the source publishes.

@@ -241,7 +241,10 @@ class TestDigestCommands(unittest.IsolatedAsyncioTestCase):
             [], pipeline_config=PipelineConfig(html_briefing_enabled=False), telegram_client=tg)
         result = {"status": "synthesized", "uk_date": "2026-12-08-am",
                   "telegram_chunks": ["<b>v0.2.3 全文晨报</b>"], "sent_chunks": 0}
-        with patch("src.briefing_service.run_morning_brief", new=AsyncMock(return_value=result)) as run:
+        with (
+            patch("src.briefing_service.run_morning_brief", new=AsyncMock(return_value=result)) as run,
+            patch("src.briefing_service.BriefingService.is_due", return_value=False),  # whatever the time of day
+        ):
             await cmds.dispatch_plan("/digest run am")
         sent = tg.deliver_digest.await_args.kwargs
         self.assertIsNone(sent["html_path"])

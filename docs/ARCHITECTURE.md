@@ -33,6 +33,8 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 | `intel_entries` | LLM extraction output, tagged with `model_name` and `prompt_version`, and the `digest_id` of the evening digest that used it. |
 | `intel_fts` | FTS5 full-text index over entries. |
 | `item_entities` | Normalized entities (`TICKER`, `COMPANY`, `MACRO`, `TECH`, `TOPIC`) per entry, with sentiment. |
+| `events`, `event_entries` | Reports of the same event, grouped by rules, and the entries that belong to each. |
+| `text_fingerprints` | SimHash of each text, to find reprints. |
 | `digest_runs` | One row per briefing run key (`YYYY-MM-DD-am` / `-pm`), for idempotency and resend. |
 | `digest_stories` | Stories (`M1…`, `E1…`) with facts, perspectives, community text, web sources, tier (`deep` / `brief`), and follow-up metadata (`follow_up_of`, `major_turn`). |
 | `weekly_reviews` | Weekly reviews with their structured content, so that the next one can check their outlook. |
@@ -41,6 +43,7 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 | `http_validators` | ETag and Last-Modified per feed. |
 | `app_state` | Small persistent values, such as the last handled Telegram update. |
 | `llm_usage_logs` | Per-call requests and tokens by stage, used for the daily budget and `/quota`. |
+| `llm_usage_daily` | Totals per day, stage and model, which stay when old per-call rows are deleted. |
 
 **Cursor briefings and repetition control.** The evening digest picks from entries whose `digest_id` is still unassigned (bounded by `evening_candidate_max_age_hours`) and claims the ones it uses, so a late or re-run digest neither skips nor repeats items. The morning brief reads only unclaimed entries without claiming them, plans across all topics with memory of the last 14 days of issues, and reports only new overnight developments; same-event stories within an issue are deduplicated by a strict matcher in `common/story_match.py` ([ADR 0006](./adr/0006-story-identity-and-repetition.md)). A run key that already exists in `digest_runs` is not synthesized again. See [ADR 0003](./adr/0003-raw-vs-extracted-and-bitemporal.md).
 
@@ -50,7 +53,7 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 
 **Preferences.** `engine/preferences.py` wraps the entry repository for briefings and adds a rank next to the stored score. Follows, mutes and ratings therefore change the order of candidates, never the archive. See [ADR 0008](./adr/0008-preferences-topics-and-backup-endpoint.md).
 
-**Drafts.** `pipeline/drafts.py` keeps the plan, web evidence and finished stories of an uncommitted issue in `app_state`, so that a retry writes only what is missing.
+**Drafts.** `pipeline/drafts.py` keeps the plan, web evidence and finished stories of an uncommitted issue in `app_state`, so that a retry writes only what is missing. Parts whose plan was not saved, such as those of a rule-based fallback plan, are dropped, because the retry may choose other stories.
 
 ## Topics and time
 

@@ -7,6 +7,7 @@ import asyncio
 import shutil
 import sys
 import tempfile
+import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,12 +78,15 @@ def check_config() -> tuple[EnvSettings | None, AppConfig | None, list[Finding]]
     return settings, app_config, findings
 
 
-async def _check_model(client: httpx.AsyncClient, endpoint: Endpoint, model: str, secrets: tuple[str, ...]) -> Finding:
+async def _check_model(
+    client: httpx.AsyncClient, endpoint: Endpoint, model: str, secrets: tuple[str, ...], session_header: str
+) -> Finding:
     names = ("LLM_FALLBACK_BASE_URL", "LLM_FALLBACK_API_KEY") if endpoint.name == "备用端点" else ("LLM_BASE_URL", "LLM_API_KEY")
     what = f"{endpoint.name}的模型 {model}"
+    session = {session_header: f"intel-hub-doctor-{uuid.uuid4().hex[:12]}"} if session_header else {}
     try:
         resp = await client.post(
-            endpoint.url, headers={"Authorization": f"Bearer {endpoint.api_key}"},
+            endpoint.url, headers={"Authorization": f"Bearer {endpoint.api_key}"} | session,
             json={"model": model, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 16})
     except httpx.HTTPError as exc:
         return Finding("bad", f"{what} 连不上（{type(exc).__name__}）", f"检查 {names[0]} 和这台机器的网络。")
@@ -100,7 +104,7 @@ async def check_models(settings: EnvSettings, *, transport: httpx.AsyncBaseTrans
         for model in dict.fromkeys(filter(None, (endpoint.model, endpoint.synthesis_model)))]
     async with httpx.AsyncClient(timeout=60.0, transport=transport) as client:
         found = await asyncio.gather(*(
-            _check_model(client, endpoint, model, settings.secret_values()) for endpoint, model in pairs))
+            _check_model(client, endpoint, model, settings.secret_values(), settings.LLM_SESSION_HEADER) for endpoint, model in pairs))
     if not settings.LLM_FALLBACK_BASE_URL:
         found.append(Finding("warn", "没有备用端点", "可选：填 LLM_FALLBACK_*，主端点出故障时简报仍能准时。"))
     return list(found)

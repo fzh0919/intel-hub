@@ -1,6 +1,6 @@
 [project]
 name = "intel-hub"
-version = "0.9.0"
+version = "0.9.1"
 description = "Self-hosted pure-text intelligence collector with an LLM distillation funnel and a structured archive"
 readme = "README.md"
 license = "MIT"
