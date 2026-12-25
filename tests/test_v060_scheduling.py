@@ -6,6 +6,7 @@ import asyncio
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -226,6 +227,13 @@ def _update(uid: int, text: str) -> dict[str, Any]:
     return {"update_id": uid, "message": {"chat": {"id": 42}, "from": {"id": 42}, "text": text}}
 
 
+async def _wait_until(condition: Callable[[], bool], timeout: float = 2.0) -> None:
+    """Poll until the condition holds or time runs out; the caller's assertions report a failure."""
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+
+
 class ConcurrentBotTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.tg, self.commands = FakeTelegram(), FakeCommands()
@@ -236,7 +244,8 @@ class ConcurrentBotTests(unittest.IsolatedAsyncioTestCase):
         with patch("src.bot.handlers._ACK_AFTER_SEC", 0.0):
             await self.bot._accept_update(_update(1, "/ask x"))
             await self.bot._accept_update(_update(2, "/status"))
-            await asyncio.sleep(0.02)
+            await _wait_until(lambda: "answer /status" in self.tg.sent
+                              and any("正在处理" in text for text in self.tg.sent))
             self.assertIn("answer /status", self.tg.sent)
             self.assertTrue(any("正在处理" in text for text in self.tg.sent))
             self.assertNotIn("answer /ask x", self.tg.sent)
@@ -249,7 +258,7 @@ class ConcurrentBotTests(unittest.IsolatedAsyncioTestCase):
         await self.bot._accept_update(_update(1, "/ask x"))
         await asyncio.sleep(0)
         await self.bot._accept_update(_update(2, "/cancel"))
-        await asyncio.sleep(0.02)
+        await _wait_until(lambda: bool(self.tg.sent) and not self.bot._slow_tasks)
         self.assertEqual(self.tg.sent, ["已停止 1 个请求。"])
         self.assertFalse(self.bot._slow_tasks)
 
