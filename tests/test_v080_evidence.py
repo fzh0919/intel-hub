@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from src.common.numbers import source_quantities, unsupported
+from src.common.numbers import find_quantities, source_quantities, unsupported
 from src.common.schemas import EveningSelectionPlan
 from src.pipeline.digest_synthesizer import run_daily_digest
 from src.pipeline.evidence import NUMBER_NOTE, evidence_labels, review_story, supported_text
@@ -38,6 +38,69 @@ class NumberTest(unittest.TestCase):
         self.assertEqual(self._missing("营收 35 亿美元", "revenue of $350 million"), [3.5e9])
         self.assertEqual(self._missing("造成 45 人死亡", "killed 54 people"), [45])
         self.assertEqual(self._missing("上涨 5%", "shares rose 8% to $5"), [5])
+
+    def test_english_spellings_in_sources(self) -> None:
+        for claim, sources in (
+            ("降息 25 个基点", ("a 25-basis-point cut", "a quarter-point cut", "a quarter of a percentage point",
+                            "a quarter-percentage-point cut", "a twenty-five-basis-point cut")),
+            ("加息 50 个基点", ("half a percentage point", "a half-point rise", "a 50\u2011basis\u2011point rise")),
+            ("加息 75 个基点", ("a three-quarter-point rise", "three quarters of a percentage point")),
+            ("领先 12 个百分点", ("leads by 12 points", "a 12-point lead", "a 12-percentage-point lead")),
+            ("高 6 个百分点", ("six points above", "6 points above")),
+            ("约 24 名", ("about two dozen",)),
+            ("约 36 名", ("three dozen", "3 dozen")),
+            ("约 12 名", ("a dozen",)),
+            ("20 世纪 60 年代", ("the 1960s",)),
+            ("20世纪90年代以来", ("since the 1990s",)),
+            ("50 万", ("half a million", "a half-million people")),
+            ("25 万", ("a quarter of a million", "a quarter million")),
+            ("75 万", ("three quarters of a million",)),
+            ("1 万亿美元", ("a trillion dollars", "a trillion-dollar company")),
+            ("10 亿", ("a billion",)),
+            ("5 亿", ("half a billion",)),
+            ("10 万", ("a hundred thousand",)),
+            ("70%", ("seven in ten", "7 in 10", "seven-in-10")),
+            ("75%", ("three out of four",)),
+            ("20%", ("one in five", "a fifth of staff", "fell by a fifth.", "one-fifth")),
+            ("40%", ("two-fifths",)),
+            ("10%", ("a tenth of output", "one in ten")),
+            ("增长 30%", ("up 30pc", "up 30 pct", "up 30-percent")),
+            ("增长 20-30%", ("by 20-30pc",)),
+            ("增长 5%", ("up 5pc", "up 5 pct")),
+            ("500 名", ("cut 500 - BP said",)),
+        ):
+            for source in sources:
+                with self.subTest(claim=claim, source=source):
+                    self.assertEqual(self._missing(claim, source), [])
+
+    def test_lookalike_english_supports_nothing(self) -> None:
+        for claim, sources in (
+            ("降息 25 个基点", ("sales in the last quarter", "first quarter results", "the quarter's point of sale",
+                            "one and a quarter points", "a 25-member board")),
+            ("加息 50 个基点", ("in the first half", "one and a half percentage points")),
+            ("增长 12%", ("a 12-point plan", "the index hit 1,012 points", "12 PCs", "12 PC makers")),
+            ("增长 20%", ("20 bpd", "20 PCs", "for a fifth straight month", "its fifth plant")),
+            ("增长 10%", ("its tenth anniversary", "a tenth consecutive rise", "seven in 10,000")),
+            ("增长 300%", ("the Dow rose 300 points",)),
+            ("70%", ("seven in 2026", "ten in seven")),
+            ("约 24 名", ("a dozen", "two people", "dozens")),
+            ("50 万", ("one and a half million", "a million", "half the staff")),
+            ("1 万亿美元", ("a billion dollars", "trillions")),
+        ):
+            for source in sources:
+                with self.subTest(claim=claim, source=source):
+                    self.assertNotEqual(self._missing(claim, source), [])
+
+    def test_cheng_is_a_unit_only_when_it_stands_alone(self) -> None:
+        for claim in ("欧盟 27 成员国", "12 成功案例", "15 成立于此", "20 成为首选", "30 成本项", "二十七成员国"):
+            with self.subTest(claim):
+                self.assertEqual([q.value for q in find_quantities(claim) if q.is_percent], [])
+        for claim in ("增长 3 成", "增长 3 成左右", "3 成交易", "3 成员工", "3 成人员", "3 成本地企业", "3 成年轻人", "3 成分别来自"):
+            with self.subTest(claim):
+                self.assertEqual(self._missing(claim, "up 30%"), [])
+                self.assertEqual(self._missing(claim, "up 40%"), [30])
+        self.assertEqual(self._missing("增长 30%", "增长三成"), [])
+        self.assertEqual(self._missing("增长 30%", "三成员国"), [30])
 
     def test_dates_names_and_small_counts_are_not_checked(self) -> None:
         self.assertEqual(self._missing("2026 年 12 月 25 日 08:30，GPT-5 和 H100，第 12 轮，3 家，12-26 起", "x"), [])
