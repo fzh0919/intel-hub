@@ -6,7 +6,7 @@ A self-hosted news and discussion collector that turns hundreds of daily items i
 | :---: | :---: |
 | ![Evening digest in English, Light mode, rendered from synthetic data](docs/images/evening-brief-en-light.png) | ![Evening digest in English, Dark mode, rendered from synthetic data](docs/images/evening-brief-en-dark.png) |
 
-<sub>Evening digest rendered from **synthetic data** in the English view (Light vs. Dark mode). Use the top-right toggle (`🌐 中 / EN`) to switch between Simplified Chinese and English offline.</sub>
+<sub>Evening digest rendered from **synthetic data** in the English view (Light vs. Dark mode). Use the top-right toggle (`🌐 中 / EN`) to switch between Simplified Chinese and English offline. The pictures show the 0.4.2 layout; since 0.9.0 the file opens with one lead per story and expands on demand.</sub>
 
 ## What it does
 

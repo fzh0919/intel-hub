@@ -87,7 +87,7 @@ Endpoints are described in [`INTERNAL_API_CONTRACT.md`](./INTERNAL_API_CONTRACT.
 
 | Variable | Default | Notes |
 | :--- | :--- | :--- |
-| `REDDIT_USER_AGENT` | `intel-hub/<version>` | Reddit asks for a descriptive User-Agent with contact details, e.g. `intel-hub/0.4.0 (by /u/your_name)`. |
+| `REDDIT_USER_AGENT` | `intel-hub/<version>` | Reddit asks for a descriptive User-Agent with contact details, e.g. `intel-hub/0.9.1 (by /u/your_name)`. |
 | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` | empty | Optional Reddit OAuth "script" app. Without it, Reddit is read anonymously with lower limits. |
 | `GITHUB_TOKEN` | empty | Optional fine-grained token (public repositories, read-only) for the `github_rising` source. Without it, the anonymous GitHub API limit applies. |
 | `TAVILY_API_KEYS` | empty | Comma-separated [Tavily](https://tavily.com) keys. Empty disables web search. Blank, duplicate and placeholder entries are dropped. |
@@ -151,6 +151,8 @@ topics:
 | `max_stories` | Optional limit for this section (1–12). |
 
 A source's `topic_hint` must be one of the topics (default `headlines`). Entries of a topic you remove stay in the archive but are no longer offered to briefings.
+
+A list of plain names (`- headlines`), as in some `config.yaml` files from 0.5.1 and earlier, is refused at startup. Delete it to keep the built-in topics.
 
 ### `pipeline`
 

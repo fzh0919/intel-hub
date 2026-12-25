@@ -17,7 +17,7 @@ Each version followed the same loop:
 1. **Spec.** A written plan: goal, files in scope, constraints, verification steps. Larger changes started from a repository-wide search, not from memory.
 2. **Implementation.** An agent works through the plan on a separate branch.
 3. **Review.** Plans and results were reviewed, in several cases by a second model as an adversarial reviewer, and corrected before merging.
-4. **Gates.** Three offline checks must pass: `compileall`, the unit test suite, and the architecture gate. CI runs the same three on every push to `main` and every pull request.
+4. **Gates.** Three offline checks must pass: `compileall`, the unit test suite, and the architecture gate. CI runs the same three on every push to `main` and every pull request, together with ruff, mypy, a check that the published API description matches the code, and a build and smoke test of the image.
 5. **Deploy.** The container is rebuilt on a low-power mini PC and checked against the next scheduled briefing.
 
 ## Guardrails
@@ -26,7 +26,7 @@ Agent-written code drifts unless the rules are checked mechanically. The guardra
 
 ## Timeline
 
-Eleven private versions were built between 2026-12-06 and 2026-12-09; the 0.4.0 release work followed on 2026-12-10 and 2026-12-11; see the [changelog timeline](../CHANGELOG.md#before-040).
+Eleven private versions were built between 2026-12-06 and 2026-12-09; the 0.4.0 release work followed on 2026-12-10 and 2026-12-11; see the [changelog timeline](../CHANGELOG.md#before-040). Versions 0.4.1 to 0.5.1 were released between 2026-12-13 and 2026-12-21. The work listed as 0.6.0 to 0.9.0 was not released separately; it ships with 0.9.1.
 
 ## Where review changed the outcome
 

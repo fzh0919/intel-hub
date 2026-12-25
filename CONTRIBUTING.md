@@ -24,12 +24,16 @@ docker compose up -d --build
 All checks must pass; CI runs the same ones on every push to `main` and every pull request:
 
 ```bash
+uv pip install ruff==0.17.8 mypy==2.5.0 types-PyYAML   # once; not part of the lock file
 python -m compileall -q src tests
 python -m unittest discover -s tests -p "test_*.py"
 python scripts/audit_arch.py
+python scripts/build_openapi.py --check
 ruff check src tests scripts
 mypy
 ```
+
+After changing the API, run `python scripts/build_openapi.py` to update `docs/openapi.json`.
 
 After changing `requirements.txt`, refresh the lock file:
 

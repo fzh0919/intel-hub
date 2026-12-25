@@ -20,7 +20,7 @@ Times are local time in `time_zone` (default `Europe/London`). The zone and each
 
 If the service was down at the scheduled time, last evening's digest is still produced before the next morning brief is due, and the weekly review within 48 hours.
 
-If a briefing is interrupted, the next attempt within three hours keeps the stories that were already written.
+If a briefing is interrupted, the next attempt within three hours keeps the stories that were already written. If the model could not select the stories the first time, it starts over.
 
 ### What the labels mean
 
