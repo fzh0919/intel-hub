@@ -227,10 +227,11 @@ def _update(uid: int, text: str) -> dict[str, Any]:
     return {"update_id": uid, "message": {"chat": {"id": 42}, "from": {"id": 42}, "text": text}}
 
 
-async def _wait_until(condition: Callable[[], bool], timeout: float = 2.0) -> None:
-    """Poll until the condition holds or time runs out; the caller's assertions report a failure."""
-    deadline = time.monotonic() + timeout
-    while not condition() and time.monotonic() < deadline:
+async def _wait_until(condition: Callable[[], bool]) -> None:
+    """Poll for about two seconds until the condition holds; the caller's assertions report a failure."""
+    for _ in range(200):
+        if condition():
+            return
         await asyncio.sleep(0.01)
 
 
