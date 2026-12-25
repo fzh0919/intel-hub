@@ -211,6 +211,31 @@ class StoryRepo:
             ).fetchone()
         return _hydrate(row) if row else None
 
+    async def list_storyline(self, story: dict[str, Any], *, limit: int = 20) -> list[dict[str, Any]]:
+        """Return the reports of one storyline around a story, oldest first, the story included."""
+        async with self.db.read_conn() as conn:
+            rows = conn.execute(
+                """
+                WITH RECURSIVE chain(ref) AS (
+                    SELECT ?
+                    UNION
+                    SELECT s.follow_up_of FROM digest_stories s JOIN chain ON s.run_key || ':' || s.story_code = chain.ref
+                    WHERE s.follow_up_of <> ''
+                    UNION
+                    SELECT s.run_key || ':' || s.story_code FROM digest_stories s JOIN chain ON s.follow_up_of = chain.ref
+                    LIMIT 100
+                )
+                SELECT * FROM digest_stories
+                WHERE run_key || ':' || story_code IN (SELECT ref FROM chain)
+                   OR (storyline_key <> '' AND storyline_key = ? COLLATE NOCASE
+                       AND uk_date BETWEEN date(?, '-60 days') AND date(?, '+60 days'))
+                ORDER BY uk_date DESC, created_at_ms DESC LIMIT ?
+                """,
+                (f"{story['run_key']}:{story['story_code']}", str(story.get("storyline_key") or ""),
+                 story["uk_date"], story["uk_date"], limit),
+            ).fetchall()
+        return [_hydrate(row) for row in reversed(rows)]
+
     async def build_reported_memory(
         self,
         run_keys: Sequence[str],
@@ -222,12 +247,10 @@ class StoryRepo:
         """Build the reported-story memory for given run keys (refs, 200-char facts, top entities)."""
         entities_reader = entity_repo if entity_repo is not None else EntityRepo(self.db)
         memory: list[dict[str, Any]] = []
-        for run_key in run_keys:
-            stories = await self.list_stories_for_run(run_key)
-            if not stories:
-                continue
-            all_entry_ids = [eid for story in stories for eid in story["entry_ids"]]
-            entity_map = await entities_reader.list_entities_for_entries(all_entry_ids)
+        by_run = {run_key: await self.list_stories_for_run(run_key) for run_key in run_keys}
+        entity_map = await entities_reader.list_entities_for_entries(
+            [entry_id for stories in by_run.values() for story in stories for entry_id in story["entry_ids"]])
+        for run_key, stories in by_run.items():
             for story in stories:
                 entities = self._top_story_entities(story["entry_ids"], entity_map, top_entities)
                 memory.append(

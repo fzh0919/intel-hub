@@ -328,6 +328,11 @@ class QueryService:
         """Return the items of one issue."""
         return await self.story_repo.list_stories_for_run(run_key) if self.story_repo is not None else []
 
+    async def list_storyline(self, story_code: str, *, uk_date: str | None = None) -> list[dict[str, Any]]:
+        """Return the reports of the storyline a briefing item belongs to, oldest first."""
+        story = await self.story_repo.get_story_by_code(story_code, uk_date=uk_date) if self.story_repo else None
+        return await self.story_repo.list_storyline(story) if self.story_repo and story else []
+
     async def list_reports(self, intel_id: int) -> list[dict[str, Any]]:
         """Return every entry about the same event, oldest first."""
         if self.event_repo is None:

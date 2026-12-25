@@ -7,6 +7,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from datetime import date, timedelta
+from functools import lru_cache
 from typing import Any
 
 # Shared entity names that never count as evidence of the same event.
@@ -74,6 +75,7 @@ def headline_ratio(a: str, b: str) -> float:
     return round(difflib.SequenceMatcher(None, norm_a, norm_b).ratio(), 6)
 
 
+@lru_cache(maxsize=8192)
 def _clean_entity(value: str) -> str:
     """NFKC lowercase with `_`/`-`/whitespace runs collapsed (UNITED_STATES -> united states)."""
     return _ENTITY_SEP_RE.sub(" ", unicodedata.normalize("NFKC", value).lower()).strip()
@@ -124,10 +126,10 @@ def is_same_event(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     return ratio >= RATIO_THRESHOLD_ONE_ENTITY
 
 
-def previous_issue_key(uk_date: str, suffix: str = "pm") -> str:
-    """Return the previous UK calendar day's run key (`<YYYY-MM-DD>-<suffix>`)."""
+def previous_issue_key(uk_date: str, suffix: str = "pm", *, days_back: int = 1) -> str:
+    """Return the run key (`<YYYY-MM-DD>-<suffix>`) of an earlier UK calendar day."""
     cleaned_suffix = suffix.strip().lower()
     if cleaned_suffix not in ("am", "pm"):
         raise ValueError(f"unsupported issue suffix: {suffix!r}")
-    prev = date.fromisoformat(uk_date.strip()) - timedelta(days=1)
+    prev = date.fromisoformat(uk_date.strip()) - timedelta(days=days_back)
     return f"{prev.isoformat()}-{cleaned_suffix}"

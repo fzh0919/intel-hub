@@ -350,7 +350,7 @@ class EveningFlowTests(unittest.IsolatedAsyncioTestCase):
                 uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False)
         self.assertEqual(res["status"], "synthesized")
         self.assertEqual(intel_repo.calls[0]["max_age_ms"], 72 * 3_600_000)
-        self.assertEqual(story_repo.memory_calls, [["2026-12-18-pm"]])
+        self.assertEqual(story_repo.memory_calls[0][0], "2026-12-18-pm")
         self.assertEqual(story_repo.run_lookups, ["2026-12-19-am"])
         self.assertEqual(res["repetition_stats"], {
             "run_key": "2026-12-19-pm", "planned": 1, "follow_up": 0,

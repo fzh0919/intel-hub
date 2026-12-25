@@ -237,7 +237,7 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["status"], "synthesized")
         self.assertFalse(res["planner_fallback"])
         self.assertTrue(intel_repo.recent_calls[-1]["exclude_claimed"])
-        self.assertEqual(story_repo.memory_calls, [["2026-12-18-pm", "2026-12-18-am"]])
+        self.assertEqual(story_repo.memory_calls[0][:2], ["2026-12-18-pm", "2026-12-18-am"])
 
         planner_call = next(c for c in llm.calls if c["stage"] == "morning_plan")
         self.assertIs(planner_call["schema_cls"], MorningPlan)

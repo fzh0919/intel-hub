@@ -115,6 +115,7 @@ class BotCommands:
             "/new": _plan(lambda _arg: self._assistant.start_over()),
             "/today": _plan(self._browser.today),
             "/story": _plan(self._browser.story),
+            "/line": _plan(self._browser.storyline),
             "/find": _plan(self._browser.find),
             "/entry": _plan(self._browser.entry),
             "/split": _plan(self._browser.split),

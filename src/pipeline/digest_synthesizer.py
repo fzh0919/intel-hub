@@ -29,7 +29,7 @@ from src.pipeline.llm_client import LLMClient
 from src.pipeline.photo_curator import curate_evening_photos
 from src.pipeline.story_enricher import enrich_evening_stories
 from src.pipeline.story_repetition import (
-    dedupe_in_run, filter_repeats, load_previous_pm_memory, previous_pm_cutoff_ms, validate_follow_ups,
+    continue_storyline, dedupe_in_run, filter_repeats, load_reported_memory, previous_pm_cutoff_ms, validate_follow_ups,
 )
 
 logger = logging.getLogger(__name__)
@@ -139,7 +139,7 @@ async def _story_dossier(
         return _degraded_fields(item, local_entries)
     return {"headline": dossier.headline, "verified_facts": dossier.verified_facts,
             "perspectives": dossier.perspectives, "community_and_experts": dossier.community_and_experts,
-            "storyline_key": dossier.storyline_key or item.storyline_key,
+            "storyline_key": item.storyline_key or dossier.storyline_key,
             "visual_blocks": dossier.visual_blocks}
 
 def _morning_context(item: EveningStoryPlanItem, morning_stories: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -322,7 +322,8 @@ async def _select_plan(
         max_total=max_total, exclude_ids=merged_exclude)
     selected, merged_headlines = dedupe_in_run(normalized, entries_by_id, run_key=run_key)
     selected = [
-        item.model_copy(update={"entry_ids": with_related(item.entry_ids, entries_by_id)}) for item in selected]
+        continue_storyline(item, memory, entries_by_id).model_copy(
+            update={"entry_ids": with_related(item.entry_ids, entries_by_id)}) for item in selected]
     return selected, _repetition_stats(run_key, selected, len(stale_dropped), len(merged_headlines))
 
 def _build_stories(
@@ -340,7 +341,7 @@ def _build_stories(
             "facts_text": str(fields["verified_facts"])[:2500],
             "perspectives_text": str(fields["perspectives"])[:2500],
             "community_text": str(fields["community_and_experts"])[:2000], "entry_ids": item.entry_ids,
-            "storyline_key": str(fields.get("storyline_key") or item.storyline_key)[:80],
+            "storyline_key": str(item.storyline_key or fields.get("storyline_key") or "")[:80],
             "upgraded_from_morning": bool(item.upgraded_from_morning),
             "is_github_spotlight": bool(item.is_github_spotlight),
             "follow_up_of": str(item.follow_up_of or ""),
@@ -457,7 +458,7 @@ async def run_daily_digest(
         _log_repetition_stats(empty["repetition_stats"])
         return empty
     morning_stories = await story_repo.list_stories_for_run(f"{target_date}-am") if story_repo is not None else []
-    yesterday_memory = await load_previous_pm_memory(story_repo, target_date)
+    yesterday_memory = await load_reported_memory(story_repo, target_date, by_topic)
     yesterday_cutoff_ms = await previous_pm_cutoff_ms(yesterday_memory, digest_repo, target_date)
     selected, repetition_stats = await _select_plan(
         llm_client, target_date, by_topic, morning_stories, min_per_topic=min_per_topic,

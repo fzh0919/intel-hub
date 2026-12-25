@@ -125,7 +125,7 @@ def build_morning_plan_prompts(
             "storyline_key": _safe(row.get("storyline_key"), 80),
             "entities": [_safe(name, 80) for name in (row.get("entities") or [])[:6]],
         }
-        for row in (reported_memory or [])[:30]
+        for row in (reported_memory or [])[:60]
     ]
     payload = {
         "uk_date": uk_date, "max_total_stories": int(max_total_stories),
@@ -140,7 +140,7 @@ def build_morning_plan_prompts(
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
         f"Plan the {uk_date} 07:15 UK Morning Brief from the overnight candidates and the "
-        "reported_memory list (stories already reported in yesterday's evening and morning briefs). "
+        "reported_memory list (stories already reported in the last two weeks, the latest issues first). "
         "Report ONLY what is new overnight: existing events in reported_memory with no new facts are "
         "NOT shown. Each event appears AT MOST ONCE in the whole issue (across topics and within one "
         "topic); place it in its most fitting topic, fallback priority politics > finance > tech_ai > "
@@ -251,7 +251,7 @@ def build_evening_selection_prompts(
         }
         for row in morning_stories[:20]
     ]
-    # Yesterday's -pm reported memory: <=30 rows, facts capped at 200 chars, plus entities.
+    # What the last two weeks reported: <=60 rows, facts capped at 200 chars, plus entities.
     yesterday = [
         {
             "ref": _safe(row.get("ref"), 60),
@@ -261,7 +261,7 @@ def build_evening_selection_prompts(
             "storyline_key": _safe(row.get("storyline_key"), 80),
             "entities": [_safe(entity, 80) for entity in (row.get("entities") or [])[:6]],
         }
-        for row in (yesterday_stories or [])[:30]
+        for row in (yesterday_stories or [])[:60]
     ]
     payload = {
         "uk_date": uk_date, "unassigned_by_topic": blocks,
@@ -290,9 +290,10 @@ def build_evening_selection_prompts(
         "is_github_spotlight=true, and only inside tech_ai. Today's morning stories may be upgraded only "
         "when there are meaningful new developments, opposing reactions, or live debate: set "
         "upgraded_from_morning=true and reuse the storyline_key. Skip morning stories that are stagnant "
-        "with zero new information. If a selected story is the same event as a yesterday story, 原样复用 "
+        "with zero new information. yesterday_stories lists what the last two weeks reported, yesterday first. "
+        "If a selected story continues one of them, 原样复用 "
         "storyline_key: copy that storyline_key verbatim, do not paraphrase it or invent a new key. "
-        "A continuing story with genuinely new facts since yesterday must set follow_up_of to the exact "
+        "A continuing story with genuinely new facts since that report must set follow_up_of to the exact "
         "memory ref from yesterday_stories (a ref string like YYYY-MM-DD-pm:E6; never invent a ref that is "
         "not listed) and write only what is new. Ordinary follow-ups (follow_up_of set and major_turn=false) "
         "are tier=\"brief\" with no web search; their brief is the increment only, <=120 characters. "

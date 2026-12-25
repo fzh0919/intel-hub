@@ -12,7 +12,7 @@ from src.pipeline.evening_briefs import (
 )
 from src.pipeline.llm_client import TransientLLMError
 from src.pipeline.story_repetition import (
-    dedupe_in_run, filter_repeats, load_previous_pm_memory, previous_pm_cutoff_ms,
+    dedupe_in_run, filter_repeats, load_reported_memory, previous_pm_cutoff_ms,
     validate_follow_ups,
 )
 
@@ -104,7 +104,7 @@ class FilterRepeatsTests(unittest.TestCase):
 
 
 class LoadPreviousPmMemoryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_only_previous_pm_key_is_requested(self) -> None:
+    async def test_two_weeks_of_evening_issues_are_requested(self) -> None:
         class Repo:
             def __init__(self) -> None:
                 self.calls: list[list[str]] = []
@@ -114,13 +114,13 @@ class LoadPreviousPmMemoryTests(unittest.IsolatedAsyncioTestCase):
                 return [_memory()]
 
         repo = Repo()
-        rows = await load_previous_pm_memory(repo, "2026-12-19")
-        self.assertEqual(repo.calls, [["2026-12-18-pm"]])
+        rows = await load_reported_memory(repo, "2026-12-19", {})
+        self.assertEqual((repo.calls[0][0], repo.calls[0][-1], len(repo.calls[0])), ("2026-12-18-pm", "2026-12-05-pm", 14))
         self.assertEqual(rows[0]["ref"], "2026-12-18-pm:E6")
 
     async def test_missing_builder_returns_empty_with_warning(self) -> None:
         with self.assertLogs("src.pipeline.story_repetition", level="WARNING"):
-            self.assertEqual(await load_previous_pm_memory(object(), "2026-12-19"), [])
+            self.assertEqual(await load_reported_memory(object(), "2026-12-19", {}), [])
 
     async def test_cutoff_prefers_memory_then_digest_row(self) -> None:
         class DigestRepo:

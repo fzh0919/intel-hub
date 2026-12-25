@@ -96,11 +96,33 @@ class Browser:
             self._sources(story),
         ]
         reference = f"{story['uk_date']} {story['story_code']}"
+        row = [Button("问最新进展", f"/ask {reference}")]
+        if len(await self._query.list_storyline(ref.code, uk_date=str(story["uk_date"]))) > 1:
+            row.append(Button("故事线", f"/line {reference}"))
         evidence = evidence_labels(story)[0]
         place += f" · {evidence}" if evidence else ""
         return CommandPlan(
             split_telegram_html(blocks, header=f"<i>{html.escape(place)}</i>"),
-            buttons=[[Button("问最新进展", f"/ask {reference}"), Button("回到列表", "/today")]])
+            buttons=[row, [Button("回到列表", "/today")]])
+
+    async def storyline(self, arg: str) -> CommandPlan:
+        """Show how a story developed from issue to issue."""
+        ref = parse_story_ref(arg, now_utc_ms())
+        stories = await self._query.list_storyline(ref.code, uk_date=ref.date) if ref else []
+        if len(stories) < 2:
+            return CommandPlan(["这条内容目前只报道过一次，还没有故事线。"])
+        blocks = []
+        for story in stories:
+            first = str(story.get("facts_text") or "").partition("。")[0]
+            turn = "（重大进展）" if story.get("major_turn") else ""
+            blocks.append(
+                f"<b>{story['uk_date'][5:]} {_EDITION_NAMES.get(str(story['edition']), '')}{turn}</b> "
+                f"<code>{_esc(story['story_code'])}</code>\n{_esc(story['headline'])}\n<i>{_esc(first, 160)}</i>")
+        buttons = [
+            Button(f"{story['uk_date'][5:]} {story['story_code']}", f"/story {story['uk_date']} {story['story_code']}")
+            for story in stories]
+        header = f"<b>故事线 · {len(stories)} 次报道</b>"
+        return CommandPlan(split_telegram_html(blocks, header=header), buttons=in_rows(buttons, 3))
 
     @staticmethod
     def _sources(story: dict[str, Any]) -> str:

@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from src.common.schemas import ACTIVE_TOPICS, MorningSectionSummary
-from src.common.story_match import previous_issue_key
 from src.common.time_utils import now_utc_ms
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
 from src.engine.event_pool import with_related
@@ -27,6 +26,7 @@ from src.pipeline.llm_client import LLMClient, SchemaValidationError, TransientL
 from src.pipeline.morning_render import _render_chunks, _render_markdown, _story_rows
 from src.pipeline.morning_plan import build_morning_plan
 from src.pipeline.story_enricher import verify_morning_headlines
+from src.pipeline.story_repetition import continue_storyline, load_reported_memory
 
 logger = logging.getLogger(__name__)
 _TRANSIENT_FAILURES = (QuotaExceededError, RateLimitCooldownError, TransientLLMError)
@@ -102,18 +102,6 @@ async def _morning_web_context(
         logger.warning("Morning headline verification failed: %s", type(exc).__name__)
         return []
 
-
-async def _load_morning_memory(story_repo: Any, memory_keys: list[str]) -> list[dict[str, Any]]:
-    builder = getattr(story_repo, "build_reported_memory", None)
-    if not callable(builder):
-        logger.warning("story_repo lacks build_reported_memory; morning memory disabled")
-        return []
-    try:
-        memory = await builder(memory_keys)
-    except Exception as exc:  # memory is best-effort; planner still gets candidates
-        logger.warning("build_reported_memory failed (%s); morning memory disabled", type(exc).__name__)
-        return []
-    return [item for item in (memory or []) if isinstance(item, dict)]
 
 def _align_writer_items(
     plan_stories: list[dict[str, Any]], result: Any, topic: str
@@ -365,11 +353,13 @@ async def _prepare_plan(
 ) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
     by_topic = await _hydrate_by_topic(intel_repo, by_topic)
     entries_by_id = {int(row["id"]): row for rows in by_topic.values() for row in rows}
-    memory_keys = [previous_issue_key(target_date, "pm"), previous_issue_key(target_date, "am")]
-    memory = await _load_morning_memory(story_repo, memory_keys)
+    memory = await load_reported_memory(story_repo, target_date, by_topic, suffixes=("pm", "am"))
     outcome = await build_morning_plan(
         llm_client=llm_client, run_key=run_key, target_date=target_date,
         by_topic=by_topic, memory=memory, max_total_stories=max_total_stories, now_ms=ref_ms)
+    outcome["by_topic"] = {
+        topic: [continue_storyline(story, memory, entries_by_id) for story in stories]
+        for topic, stories in (outcome.get("by_topic") or {}).items()}
     outcome["memory_facts"] = {row.get("ref"): row.get("facts_text") for row in memory}
     await _add_related_entries(intel_repo, outcome, entries_by_id)
     return entries_by_id, outcome
