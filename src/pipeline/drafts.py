@@ -21,11 +21,16 @@ class IssueDraft:
         self._parts: dict[str, Any] = {}
 
     async def load(self, now_ms: int) -> None:
-        """Read what an earlier attempt finished; an old draft would miss newer items, so it is dropped."""
+        """Read what an earlier attempt finished, or drop it.
+
+        An old draft would miss newer items. Parts without a saved plan belong to stories that the
+        retry may number differently, for example after a fallback plan, which is never saved.
+        """
         if self._state is None:
             return
         rows = await self._state.get_prefix(self._prefix)
-        if rows and min(updated for _, updated in rows.values()) < now_ms - _MAX_AGE_MS:
+        if rows and (f"{self._prefix}plan" not in rows
+                     or min(updated for _, updated in rows.values()) < now_ms - _MAX_AGE_MS):
             await self.clear()
             return
         self._parts = {key.removeprefix(self._prefix): json.loads(value) for key, (value, _) in rows.items()}
