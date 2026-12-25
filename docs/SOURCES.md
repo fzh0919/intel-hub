@@ -34,8 +34,8 @@ For sources Intel Hub cannot fetch itself (for example content that only exists 
 3. **Text quality.** If entries are one-line teasers, try `fetch_full_text: true` and check `/status` after the next sweep.
 4. **Frequency.** Match `poll_interval_minutes` to how often the source publishes.
 5. **Briefing or background.** Use `digest_eligible: false` for signal-only sources.
-6. **Leaning (optional).** For political news, include outlets from both sides and label them with `lean`. Take the label from a published rating such as AllSides or Media Bias/Fact Check; it describes the outlet, not the single article. Accuracy comes first: a well-sourced outlet beats a balanced count.
-7. **Language (optional).** Sources need not be in English; briefings are written in Chinese either way. Numbers are checked in English, Chinese, German, French, Spanish, Italian, Japanese and Korean. In other languages, number words such as "million" are not recognized, and a true statement may be dropped.
+6. **Leaning (optional).** For political news, include outlets from both sides and label them with `lean`. Take the label from a published rating such as AllSides or Media Bias/Fact Check; it describes the outlet, not the single article. Accuracy comes first: a well-sourced outlet beats a balanced count. Use `outlet_note` to say who is behind an outlet, such as a state-run one; it is only shown, never used to select.
+7. **Language (optional).** Sources need not be in English; briefings are written in Chinese either way. Numbers are checked in English, Chinese, German, French, Spanish, Italian, Russian, Japanese and Korean. In other languages, number words such as "million" are not recognized, and a true statement may be dropped.
 8. **Unique id.** `source_id` must be unique; it is how health and items are tracked, so keep it stable once in use.
 
 ## Health and circuit breaker

@@ -78,6 +78,7 @@ pipeline:
 
 # Starter set of mainstream feeds, three per topic. Replace with your own.
 # Optional per source: lean: left | center | right. Shown next to a story's evidence, never used to select.
+# Optional per source: outlet_note: who is behind it, e.g. "官方媒体" (max 20 characters). Shown only.
 sources:
   # --- headlines ---
   - source_id: "rss_bbc_world"

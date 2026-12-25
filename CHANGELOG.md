@@ -8,11 +8,14 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 - `lean: left | center | right` labels a source. A story with at least two labelled outlets shows how many of each reported it, e.g. `多源印证（4 家） · 左 2 · 中 1 · 右 1`, and says in one sentence where left and right outlets really differ. The label never affects which stories are selected.
 - Sources in German, French, Spanish, Italian, Japanese, Korean and traditional Chinese: the number check now reads `1,5 Milliarden`, `12 000 personnes`, `1兆5000億円`, `2割` or `3만명`. Before, true statements based on such sources were removed.
-- `morning_source_soft_cap` (default `4`): one busy source no longer fills the morning candidates of a topic. If there is nothing else, its other items still get the free places.
+- `outlet_note` says who is behind a source, e.g. `官方媒体`, and is shown next to a story's evidence. It never affects which stories are selected.
+- The number check reads Russian notation: `1,5 млрд`, `12 тыс.`, `0,5 п.п.`, `25 базисных пунктов` or `два миллиона`.
+- `morning_source_soft_cap` (default `4`): one busy source no longer fills the morning candidates of a topic. If there is nothing else, it gets free places up to twice the cap.
 
 ### Changed
 
 - The morning brief chooses from 20 candidates per topic instead of 12.
+- One source gets at most twice `morning_source_soft_cap` / `evening_source_soft_cap` candidates per topic, even if places stay free.
 
 ### Fixed
 

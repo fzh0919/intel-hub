@@ -167,7 +167,7 @@ All keys are optional; defaults are shown. Times are local time in `time_zone`. 
 | `morning_brief_hour` / `_minute` | `7` / `15` | Morning brief. |
 | `morning_window_hours` | `16` | How far back the morning brief looks (4–48). |
 | `morning_max_total_stories` | `16` | Upper limit on stories in one morning brief (4–20). There is no lower limit; quiet days may be short. |
-| `morning_source_soft_cap` | `4` | Soft cap on morning candidates from one source per topic (1–10). |
+| `morning_source_soft_cap` | `4` | Soft cap on morning candidates from one source per topic (1–10). Places that stay free go to the same source, up to twice this number. |
 | `daily_digest_hour` / `_minute` | `20` / `0` | Evening digest. |
 | `weekly_review_weekday` | `6` | `0` = Monday … `6` = Sunday. |
 | `weekly_review_hour` / `_minute` | `21` / `30` | |
@@ -204,7 +204,7 @@ All keys are optional; defaults are shown. Times are local time in `time_zone`. 
 | `evening_brief_per_topic_max` | `3` | Short items per topic in the evening "briefs" column. |
 | `evening_max_total_stories` | `20` | Deep plus short items. |
 | `evening_candidate_max_age_hours` | `72` | Evening candidate pool age limit in hours (12–168); older unassigned entries are skipped. |
-| `evening_source_soft_cap` | `4` | Soft cap on candidates from one source per topic. |
+| `evening_source_soft_cap` | `4` | Soft cap on candidates from one source per topic. Places that stay free go to the same source, up to twice this number. |
 | `evening_candidate_pool_per_topic` | `40` | Candidate pool size per topic. |
 | `evening_concurrency` | `3` | Parallel story writers. |
 | `html_briefing_enabled` | `true` | Send briefings as a self-contained offline `.html` file; `false` sends full-text Telegram messages. |
@@ -225,6 +225,7 @@ Every source needs a unique `source_id` and a `source_type`.
 | `topic_hint` | all | `headlines` | One of the topics. |
 | `digest_eligible` | all | `true` | `false` keeps the source out of morning/evening candidate pools; its items still reach the weekly review and `/ask`. |
 | `lean` | all | unset | `left`, `center` or `right`: your label for the outlet. Shown next to a story's evidence; it never affects which stories are selected. Sources added in the chat have none. |
+| `outlet_note` | all | unset | Who is behind the outlet, in your words, e.g. `官方媒体` (at most 20 characters). Shown next to a story's evidence; it never affects which stories are selected. |
 | `poll_interval_minutes` | all | `collection_interval_minutes` | 5–10080. |
 | `limit` | all | `15` | Items per fetch (1–50). |
 | `url` | `rss` (required), `youtube`/`reddit` (alternative), `hn` | — | |

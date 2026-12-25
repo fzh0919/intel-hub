@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.common.issue_clock import configure_clock
-from src.common.leans import Lean, configure_leans
+from src.common.leans import Lean, configure_leans, configure_notes
 from src.common.time_utils import DEFAULT_TIME_ZONE
 from src.common.topics import DEFAULT_TOPICS, TOPIC_FALLBACK, TopicConfig, check_topics, configure_topics
 from src.version import PROMPT_VERSION, USER_AGENT
@@ -285,6 +285,7 @@ class SourceConfig(BaseModel):
     digest_eligible: bool = True
     topic_hint: str = TOPIC_FALLBACK
     lean: Lean | None = None
+    outlet_note: str | None = Field(default=None, max_length=20)
     url: str | None = None
     channel_id: str | None = None
     subreddit: str | None = None
@@ -298,6 +299,11 @@ class SourceConfig(BaseModel):
     days_back: int = Field(default=7, ge=1, le=90)
     min_stars: int = Field(default=200, ge=10, le=100_000)
     language: str | None = None
+
+    @field_validator("outlet_note", mode="before")
+    @classmethod
+    def _strip_outlet_note(cls, v: Any) -> Any:
+        return v.strip() or None if isinstance(v, str) else v
 
     @model_validator(mode="after")
     def _validate_required_source_fields(self) -> SourceConfig:
@@ -345,10 +351,11 @@ class AppConfig(BaseModel):
         return self
 
     def activate(self) -> None:
-        """Apply the settings every layer reads directly: topics, outlet labels, time zone and briefing times."""
+        """Apply the settings every layer reads directly: topics, outlet labels and notes, time zone and briefing times."""
         cfg = self.pipeline
         configure_topics(self.topics)
         configure_leans({source.source_id: source.lean for source in self.sources if source.lean})
+        configure_notes({source.source_id: source.outlet_note for source in self.sources if source.outlet_note})
         configure_clock(
             cfg.time_zone,
             morning=(cfg.morning_brief_hour_uk, cfg.morning_brief_minute_uk),

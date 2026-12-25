@@ -31,7 +31,7 @@ If a briefing is interrupted, the next attempt within three hours keeps the stor
 | `仅社区讨论` | Only discussion threads. |
 | `未复核` | The model was unavailable; you see the stored summary. |
 
-If at least two of a story's outlets have a [`lean`](./CONFIGURATION.md#sources) label, the counts follow: `多源印证（4 家） · 左 2 · 中 1 · 右 1`. They show who reported the event, not what the public thinks. When left and right outlets describe it differently, the text says so in one sentence.
+If at least two of a story's outlets have a [`lean`](./CONFIGURATION.md#sources) label, the counts follow: `多源印证（4 家） · 左 2 · 中 1 · 右 1`. They show who reported the event, not what the public thinks. When left and right outlets describe it differently, the text says so in one sentence. An outlet's [`outlet_note`](./CONFIGURATION.md#sources) is shown there too, e.g. `单一来源 · 官方媒体` or `多源印证（3 家） · 含官方媒体`.
 
 The label counts sources; it does not prove that they are right. Numbers are compared with the text of the sources by code, and statements with a number from nowhere are removed. Names, quotations and conclusions are not checked this way.
 

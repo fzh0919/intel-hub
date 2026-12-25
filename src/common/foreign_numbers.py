@@ -1,4 +1,5 @@
-"""Reads numbers as German, French, Spanish, Italian, Japanese, Korean and Taiwanese sources write them (L0).
+"""Reads numbers as German, French, Spanish, Italian, Russian, Japanese, Korean and
+Taiwanese sources write them (L0).
 
 Everything here is read in addition to the plain notation and only in sources, never in claims.
 # ponytail: "12.000" counts as 12 and as 12000, because the language is not detected; add detection if
@@ -29,15 +30,20 @@ _COMPOUND_VALUES = {"t": 1e12, "e": 1e8, "w": 1e4, "rest": 1.0}
 _WORDS = {
     word: float(value) for words in (
         "ein zwei drei vier fünf sechs sieben acht neun zehn elf zwölf", "eine deux trois quatre cinq six sept huit neuf dix onze douze",
-        "un dos tres cuatro cinco seis siete ocho nueve diez once doce", "uno due tre quattro cinque sei sette otto nove dieci undici dodici")
-    for value, word in enumerate(words.split(), start=1)} | {"une": 1.0, "einer": 1.0, "una": 1.0}
+        "un dos tres cuatro cinco seis siete ocho nueve diez once doce", "uno due tre quattro cinque sei sette otto nove dieci undici dodici",
+        "один два три четыре пять шесть семь восемь девять десять")
+    for value, word in enumerate(words.split(), start=1)} | {"une": 1.0, "einer": 1.0, "una": 1.0, "одна": 1.0, "две": 2.0}
 _SCALES = {
-    r"mil\s+millones|milliarden?|milliards?|miliard[oi]|mrd\.?": 1e9, r"billionen": 1e12,
-    r"millionen?|millions?|mill[oó]n(?:es)?|milion[ei]|mio\.?": 1e6, r"tausend|mille|mila|mil": 1e3}
-_PERCENT = r"%|prozentpunkten?|prozent|points?\s+de\s+pourcentage|pour\s?cent|por\s+ciento|per\s+cento"
+    r"mil\s+millones|milliarden?|milliards?|miliard[oi]|mrd\.?|миллиард(?:а|ов)?|млрд\.?": 1e9,
+    r"billionen|триллион(?:а|ов)?|трлн\.?": 1e12,
+    r"millionen?|millions?|mill[oó]n(?:es)?|milion[ei]|mio\.?|миллион(?:а|ов)?|млн\.?": 1e6,
+    r"tausend|mille|mila|mil|тысяч[аиу]?|тыс\.?": 1e3}
+_PERCENT = (
+    r"%|prozentpunkten?|prozent|points?\s+de\s+pourcentage|pour\s?cent|por\s+ciento|per\s+cento"
+    r"|процентн(?:ый|ых|ого)\s+пункт(?:а|ов)?|п\.\s?п\.|процент(?:а|ов)?(?!\w)")
 _EUROPEAN_RE = re.compile(
     rf"(?<![\w.,])(?:(?P<whole>\d{{1,3}}(?:[. ]\d{{3}})+|\d+)(?:,(?P<decimals>\d+))?|(?P<word>{'|'.join(_WORDS)}))"
-    rf"(?![\d,]|\.\d)(?:[\s\-]*(?:(?P<percent>{_PERCENT})|(?P<basis>basispunkte?n?|points?\s+de\s+base)"
+    rf"(?![\d,]|\.\d)(?:[\s\-]*(?:(?P<percent>{_PERCENT})|(?P<basis>basispunkte?n?|points?\s+de\s+base|базисн(?:ый|ых|ого)\s+пункт(?:а|ов)?)"
     rf"|(?P<scale>{'|'.join(_SCALES)})(?!\w)))?", re.IGNORECASE)
 
 

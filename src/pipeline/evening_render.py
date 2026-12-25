@@ -49,11 +49,11 @@ def _render_story_block(story: dict[str, Any]) -> list[str]:
     major = f" <i>{_esc(_major_turn_tag(story))}</i>" if is_major_turn(story) else ""
     if str(story.get("tier") or "deep") == "brief":
         return [f"<b>[{story['story_code']}] {_esc(story['headline'])}</b> <i>(简讯)</i>{major}",
-                f"<b>简讯{_evidence_tag(story)}：</b>{_esc(story['facts_text'])}"]
+                f"<b>简讯{_esc(_evidence_tag(story))}：</b>{_esc(story['facts_text'])}"]
     tags = (" <i>(早报追踪升级)</i>" if story.get("upgraded_from_morning") else ""
             ) + (" <i>(GitHub 前沿项目)</i>" if story.get("is_github_spotlight") else "") + major
     blocks = [f"<b>[{story['story_code']}] {_esc(story['headline'])}</b>{tags}",
-              f"<b>事实{_evidence_tag(story)}：</b>{_esc(story['facts_text'])}"]
+              f"<b>事实{_esc(_evidence_tag(story))}：</b>{_esc(story['facts_text'])}"]
     if str(story.get("perspectives_text") or "").strip():
         blocks.append(f"<b>立场：</b>{_esc(story['perspectives_text'])}")
     if str(story.get("community_text") or "").strip():

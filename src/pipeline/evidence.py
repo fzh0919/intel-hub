@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from src.engine.preferences import followed_label, is_muted
 from src.common.fingerprint import is_reprint
-from src.common.leans import lean_of
+from src.common.leans import lean_of, note_of
 from src.common.numbers import Quantity, find_quantities, is_supported, source_quantities, unsupported
 from src.common.text_norm import first_sentence
 
@@ -48,16 +48,21 @@ def evidence_labels(story: dict[str, Any]) -> tuple[str, str]:
     """Return the Chinese and English evidence label of a story; empty for older stories.
 
     With two or more labelled outlets it also says how they lean, e.g. ``左 2 · 右 1``.
+    Outlet notes come last, e.g. ``含官方媒体``.
     """
     evidence = (story.get("enrichment_stats") or {}).get("evidence") or {}
     zh, en = _LABELS.get(str(evidence.get("level")), ("", ""))
     count = len(evidence.get("publishers") or [])
     leans = evidence.get("leans") or {}
+    zh, en = zh.format(n=count), en.format(n=count)
     if sum(leans.values()) > 1:
         shown = [(names, leans[lean]) for lean, names in _LEANS.items() if leans.get(lean)]
         zh = " · ".join([zh, *(f"{names[0]} {number}" for names, number in shown)])
         en = " · ".join([en, *(f"{names[1]} {number}" for names, number in shown)])
-    return zh.format(n=count), en.format(n=count)
+    if zh and (notes := evidence.get("notes")):  # appended after format: a note may contain braces
+        zh = f"{zh} · {'含' if count > 1 else ''}{'、'.join(notes)}"
+        en = f"{en} · {'incl. ' if count > 1 else ''}{', '.join(notes)}"
+    return zh, en
 
 
 def _publisher(url: Any) -> str:
@@ -107,6 +112,16 @@ def _count_leans(entries: Sequence[dict[str, Any]], publishers: list[str]) -> di
         if lean and publisher in publishers:
             by_publisher.setdefault(publisher, lean)
     return dict(Counter(by_publisher.values()))
+
+
+def _outlet_notes(entries: Sequence[dict[str, Any]], publishers: list[str]) -> list[str]:
+    """Return the distinct outlet notes among the independent publishers, in source order."""
+    by_publisher: dict[str, str] = {}
+    for row in entries:
+        publisher, note = _publisher(row.get("url")), note_of(row.get("source_id"))
+        if note and publisher in publishers:
+            by_publisher.setdefault(publisher, note)
+    return list(dict.fromkeys(by_publisher.values()))
 
 
 def _checked_text(text: str, known: list[Quantity]) -> tuple[str, int]:
@@ -190,7 +205,7 @@ def _review(
         **(story.get("enrichment_stats") or {}),
         "evidence": {
             "level": "unreviewed" if degraded else level, "publishers": publishers[:8], "removed": removed,
-            "leans": _count_leans(entries, publishers)}}
+            "leans": _count_leans(entries, publishers), "notes": _outlet_notes(entries, publishers)}}
     if followed := followed_label(entries):
         story["enrichment_stats"]["followed"] = followed
     if is_muted(entries):

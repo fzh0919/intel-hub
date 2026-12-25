@@ -25,10 +25,10 @@ class TestCapPerSource(unittest.TestCase):
     def test_cap_orders_capped_first_then_backfills_overflow(self) -> None:
         rows = [_row(i, "A") for i in range(10)] + [_row(100 + i, "B") for i in range(5)]
         out = _cap_per_source(rows, 4, 40)
-        self.assertEqual(len(out), 15)
+        self.assertEqual(len(out), 13)
         self.assertEqual([r["id"] for r in out[:4]], [0, 1, 2, 3])  # A capped at 4 in first pass
         self.assertEqual([r["id"] for r in out[4:8]], [100, 101, 102, 103])
-        self.assertEqual([r["id"] for r in out[8:]], [4, 5, 6, 7, 8, 9, 104])  # overflow backfilled at the end
+        self.assertEqual([r["id"] for r in out[8:]], [4, 5, 6, 7, 104])  # backfilled up to twice the cap
 
     def test_single_source_backfills_up_to_limit(self) -> None:
         out = _cap_per_source([_row(i, "A") for i in range(10)], 4, 8)

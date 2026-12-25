@@ -20,7 +20,7 @@ from src.pipeline.digest_synthesizer import (
     _normalize_run_key, _resume_existing_digest,
 )
 from src.pipeline.briefing_packing import MORNING_POOL_PER_TOPIC
-from src.pipeline.candidate_pool import _by_active_topic, _cap_per_source
+from src.pipeline.candidate_pool import FETCH_FACTOR, _by_active_topic, _cap_per_source
 from src.pipeline.drafts import IssueDraft
 from src.storage.db.state_repo import StateRepo
 from src.pipeline.evidence import review_story, supported_text
@@ -225,8 +225,8 @@ async def _fetch_morning_candidates(
 ) -> dict[str, list[dict[str, Any]]]:
     fetch_kwargs: dict[str, Any] = {
         "since_ms": window_start_ms, "min_score": digest_min_score,
-        # Twice the pool, so other sources can take the places a busy one gives up.
-        "limit_per_topic": MORNING_POOL_PER_TOPIC * 2, "exclude_claimed": True,
+        # More than the pool, so other sources can take the places a busy one gives up.
+        "limit_per_topic": MORNING_POOL_PER_TOPIC * FETCH_FACTOR, "exclude_claimed": True,
     }
     if exclude_source_ids:
         fetch_kwargs["exclude_source_ids"] = exclude_source_ids
