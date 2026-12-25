@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 import httpx
 from pydantic import BaseModel
 
-from src.api.query_routes import _public_digest
+from src.api.query_routes import public_digest
 from src.common.schemas import CollectedItem
 from src.config import EnvSettings
 from src.engine.dedup import DedupService
@@ -135,7 +135,7 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(set(Counter(row["uk_date"] for row in sample).values()), {8, 9})
 
     def test_digest_endpoint_hides_paths_and_delivery_state(self) -> None:
-        public = _public_digest({
+        public = public_digest({
             "uk_date": "2026-12-07-pm", "status": "SENT", "digest_markdown": "x", "archive_path": "/app/x",
             "html_archive_path": "/app/y", "telegram_chunks_json": "[]", "sent_chunks": 3})
         self.assertEqual((public["issue_date"], public["edition"]), ("2026-12-07", "pm"))

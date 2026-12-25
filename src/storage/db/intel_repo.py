@@ -231,8 +231,12 @@ class IntelRepo:
         min_score: int = 1,
         limit: int = 20,
         offset: int = 0,
+        before_id: int | None = None,
     ) -> tuple[int, list[dict]]:
-        """Query intel_entries with structured filters and hybrid trigram+LIKE search."""
+        """Query intel_entries with structured filters and hybrid trigram+LIKE search.
+
+        With ``before_id`` the entries come in the order they were added, newest first, below that id.
+        """
         fts_terms, short_terms = _split_query_tokens(q or "")
         from_clause = (
             "FROM intel_fts JOIN intel_entries e ON e.id = intel_fts.rowid "
@@ -254,6 +258,10 @@ class IntelRepo:
         )
         where_sql = " AND ".join(where_parts)
         order_sql = "bm25(intel_fts, 2.0, 1.5, 1.0, 1.5) ASC, e.published_at_ms DESC" if fts_terms else "e.published_at_ms DESC"
+
+        if before_id is not None:
+            where_sql, order_sql = f"{where_sql} AND e.id < ?", "e.id DESC"
+            params.append(before_id)
 
         def _query(conn: sqlite3.Connection) -> tuple[int, list[dict]]:
             total_row = conn.execute(f"SELECT COUNT(*) AS cnt {from_clause} WHERE {where_sql}", params).fetchone()

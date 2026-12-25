@@ -14,10 +14,14 @@ from src.api.auth import (
     create_auth_middleware,
     create_error_middleware,
 )
-from src.api.ingest_routes import register_ingest_routes
-from src.api.query_routes import DbHealthProtocol, RawStatusProtocol, register_query_routes
+from src.api.archive_routes import ArchiveRoutes
+from src.api.ingest_routes import IngestRoutes
+from src.api.query_routes import DbHealthProtocol, QueryRoutes
+from src.api.routes import ENDPOINTS
 from src.engine.dedup import DedupService
 from src.engine.query_service import QueryService
+from src.storage.db.catalog_repo import CatalogRepo
+from src.storage.db.raw_repo import RawRepo
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +35,8 @@ def build_api_app(
     dedup_service: DedupService,
     query_service: QueryService,
     db: DbHealthProtocol,
-    raw_repo: RawStatusProtocol,
+    raw_repo: RawRepo,
+    catalog: CatalogRepo,
     secrets: Iterable[str] = (),
     rate_guard: IngestRateGuard | None = None,
     started_mono: float | None = None,
@@ -46,8 +51,14 @@ def build_api_app(
             create_auth_middleware(authenticator),
         ],
     )
-    register_ingest_routes(app.router, dedup_service, rate_guard or IngestRateGuard())
-    register_query_routes(app.router, query_service, db, raw_repo, started_mono=started_mono)
+    groups: dict[str, Any] = {
+        "ingest": IngestRoutes(dedup_service, rate_guard or IngestRateGuard()),
+        "query": QueryRoutes(query_service, db, raw_repo, started_mono=started_mono),
+        "archive": ArchiveRoutes(query_service, catalog, raw_repo),
+    }
+    for endpoint in ENDPOINTS:
+        group, _, name = endpoint.handler.partition(".")
+        app.router.add_route(endpoint.method, endpoint.path, getattr(groups[group], name))
     return app
 
 

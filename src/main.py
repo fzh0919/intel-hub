@@ -34,6 +34,7 @@ from src.pipeline.worker import BackgroundWorker
 from src.redaction import redact_text
 from src.source_registry import SourceRegistry
 from src.scheduler import COMPONENTS as SCHEDULER_COMPONENTS, Scheduler
+from src.storage.db.catalog_repo import CatalogRepo
 from src.storage.db.core import IntelDatabase
 from src.storage.db.digest_repo import DigestRepo
 from src.storage.db.entity_repo import EntityRepo
@@ -275,6 +276,7 @@ class IntelHubApp:
             query_service=self.query_service,
             db=self.db,
             raw_repo=self.raw_repo,
+            catalog=CatalogRepo(self.db),
             secrets=secrets,
             started_mono=self._started_mono,
             ops_notifier=self.ops_notifier,

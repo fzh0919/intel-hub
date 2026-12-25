@@ -28,6 +28,7 @@ _QUESTION_FILLER_RE = re.compile(
 # A question that names only a period is answered from this many of its entries.
 _PERIOD_POOL = 200
 _LOOSE_POOL = 30
+_ANY_ID = 2**62
 _MAX_PER_EVENT = 2
 _MIN_SHARED_WORDS = 0.35
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
@@ -92,6 +93,14 @@ class QueryService:
             limit=limit,
             offset=offset,
         )
+
+    async def list_entries(
+        self, *, canonical_id: str | None = None, before_id: int | None = None, **filters: Any
+    ) -> list[dict[str, Any]]:
+        """List entries in the order they were added, newest first."""
+        _, rows = await self.intel_repo.query_intel(
+            canonical_id=self.entity_id(canonical_id), before_id=before_id or _ANY_ID, **filters)
+        return rows
 
     async def get_entity_timeline(
         self,

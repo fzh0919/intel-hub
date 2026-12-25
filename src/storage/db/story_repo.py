@@ -77,7 +77,7 @@ def _visual_blocks_json(raw: Any) -> str:
         return "{}"
 
 
-def _hydrate(row: sqlite3.Row) -> dict[str, Any]:
+def hydrate_story(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["entry_ids"] = _coerce_entry_ids(_json_list(row["entry_ids_json"]))
     data["web_sources"] = _coerce_web_sources(_json_list(row["web_sources_json"]))
@@ -171,7 +171,7 @@ class StoryRepo:
         sql += " ORDER BY created_at_ms DESC, id DESC LIMIT 1"
         async with self.db.read_conn() as conn:
             row = conn.execute(sql, params).fetchone()
-        return _hydrate(row) if row else None
+        return hydrate_story(row) if row else None
 
     async def list_stories_for_run(self, run_key: str) -> list[dict[str, Any]]:
         """Return all stories for one run_key ordered by numeric story code (E1, E2, ...)."""
@@ -184,7 +184,7 @@ class StoryRepo:
                 """,
                 (run_key,),
             ).fetchall()
-        return [_hydrate(row) for row in rows]
+        return [hydrate_story(row) for row in rows]
 
     async def list_latest_day(self) -> list[dict[str, Any]]:
         """Return all stories of the latest day that has any, newest issue first."""
@@ -196,7 +196,7 @@ class StoryRepo:
                 ORDER BY run_key DESC, CAST(SUBSTR(story_code, 2) AS INTEGER), story_code
                 """
             ).fetchall()
-        return [_hydrate(row) for row in rows]
+        return [hydrate_story(row) for row in rows]
 
     async def get_story_by_ref(self, ref: str) -> dict[str, Any] | None:
         """Fetch a hydrated story by its `<run_key>:<story_code>` reference."""
@@ -209,7 +209,7 @@ class StoryRepo:
                 "SELECT * FROM digest_stories WHERE run_key = ? AND UPPER(story_code) = ? LIMIT 1",
                 (run_key.strip(), cleaned),
             ).fetchone()
-        return _hydrate(row) if row else None
+        return hydrate_story(row) if row else None
 
     async def list_storyline(self, story: dict[str, Any], *, limit: int = 20) -> list[dict[str, Any]]:
         """Return the reports of one storyline around a story, oldest first, the story included."""
@@ -234,7 +234,7 @@ class StoryRepo:
                 (f"{story['run_key']}:{story['story_code']}", str(story.get("storyline_key") or ""),
                  story["uk_date"], story["uk_date"], limit),
             ).fetchall()
-        return [_hydrate(row) for row in reversed(rows)]
+        return [hydrate_story(row) for row in reversed(rows)]
 
     async def build_reported_memory(
         self,
@@ -314,4 +314,4 @@ class StoryRepo:
         params.append(max(1, min(1000, int(limit))))
         async with self.db.read_conn() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [_hydrate(row) for row in rows]
+        return [hydrate_story(row) for row in rows]
