@@ -22,11 +22,24 @@ T = TypeVar("T")
 
 _READER_THREADS = 2
 _CITED_TEXT_DAYS = 90
+_USAGE_DETAIL_DAYS = 90
 _FINGERPRINT_DAYS = 7
 
 _PRAGMA_CACHE_KB = -65536  # 64 MiB per connection
 _WAL_TRUNCATE_THRESHOLD_BYTES = 16 * 1024 * 1024
 _PRUNE_BATCH_SIZE = 500
+
+
+def _summarize_old_usage(conn: sqlite3.Connection, before_ms: int) -> None:
+    """Replace old per-call usage rows with one row per day, stage and model."""
+    conn.execute(
+        "INSERT INTO llm_usage_daily SELECT uk_date, stage, model_name, COUNT(*), SUM(success = 0), "
+        "SUM(prompt_tokens), SUM(cached_tokens), SUM(output_tokens) FROM llm_usage_logs WHERE created_at_ms < ? "
+        "GROUP BY uk_date, stage, model_name ON CONFLICT DO UPDATE SET calls = calls + excluded.calls, "
+        "failures = failures + excluded.failures, prompt_tokens = prompt_tokens + excluded.prompt_tokens, "
+        "cached_tokens = cached_tokens + excluded.cached_tokens, output_tokens = output_tokens + excluded.output_tokens",
+        (before_ms,))
+    conn.execute("DELETE FROM llm_usage_logs WHERE created_at_ms < ?", (before_ms,))
 
 
 class IntelDatabase:
@@ -163,6 +176,10 @@ class IntelDatabase:
             conn.execute("DELETE FROM text_fingerprints WHERE created_at_ms < ?", (ts_ms - _FINGERPRINT_DAYS * 86_400_000,))
             conn.execute(
                 "DELETE FROM app_state WHERE key LIKE 'draft:%' AND updated_at_ms < ?", (ts_ms - 86_400_000,))
+            conn.execute(
+                "DELETE FROM app_state WHERE key LIKE 'alert:%' AND updated_at_ms < ?", (ts_ms - 7 * 86_400_000,))
+            conn.execute("DELETE FROM preferences WHERE until_ms < ?", (ts_ms,))
+            _summarize_old_usage(conn, ts_ms - _USAGE_DETAIL_DAYS * 86_400_000)
         if retention_days > 0:
             cutoff_ms = ts_ms - retention_days * 86_400_000
             cited_cutoff_ms = ts_ms - max(retention_days, _CITED_TEXT_DAYS) * 86_400_000

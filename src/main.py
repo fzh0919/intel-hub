@@ -8,7 +8,8 @@ import logging
 import signal
 import sys
 import time
-from typing import Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from src.api.app import ApiServer, build_api_app
 from src.bot.commands import BotCommands
@@ -36,6 +37,9 @@ from src.storage.db.core import IntelDatabase
 from src.storage.db.digest_repo import DigestRepo
 from src.storage.db.entity_repo import EntityRepo
 from src.storage.db.intel_repo import IntelRepo
+from src.storage.db.preference_repo import PreferenceRepo
+from src.breaking_alerts import BreakingAlerts
+from src.engine.preferences import PersonalizedIntelRepo
 from src.storage.db.raw_repo import RawRepo
 from src.storage.db.event_repo import EventRepo
 from src.storage.db.state_repo import StateRepo
@@ -106,6 +110,7 @@ class IntelHubApp:
         self.story_repo = StoryRepo(self.db)
         self.state_repo = StateRepo(self.db)
         self.event_repo = EventRepo(self.db)
+        self.preference_repo = PreferenceRepo(self.db)
         self.markdown_archive = MarkdownArchive(settings.INTEL_ARCHIVE_DIR)
 
         alias_lookup = app_config.build_alias_lookup()
@@ -184,11 +189,12 @@ class IntelHubApp:
         )
 
     def _build_briefings(self, settings: EnvSettings, app_config: AppConfig) -> BriefingService:
+        candidates: Any = self.intel_repo
+        if app_config.pipeline.event_merging == "on":
+            candidates = EventAwareIntelRepo(self.intel_repo, self.event_repo)
         return BriefingService(
             llm_client=self.llm_client,
-            intel_repo=(
-                EventAwareIntelRepo(self.intel_repo, self.event_repo)
-                if app_config.pipeline.event_merging == "on" else self.intel_repo),
+            intel_repo=PersonalizedIntelRepo(candidates, self.preference_repo),
             digest_repo=self.digest_repo,
             markdown_archive=self.markdown_archive,
             telegram_client=self.telegram_client,
@@ -218,6 +224,7 @@ class IntelHubApp:
             qa_web_mode=app_config.pipeline.qa_web_mode,
             state=self.state_repo,
             source_registry=self.sources,
+            preferences=self.preference_repo,
         )
         assert self.telegram_client is not None
         return BotHandler(
@@ -251,6 +258,10 @@ class IntelHubApp:
             settings=settings,
             pipeline_config=app_config.pipeline,
             beat_fn=self.liveness.beat,
+            alerts=BreakingAlerts(
+                intel_repo=self.intel_repo, event_repo=self.event_repo, preferences=self.preference_repo,
+                state=self.state_repo, telegram_client=self.telegram_client, chat_id=settings.TELEGRAM_CHAT_ID,
+                excluded_source_ids=app_config.digest_excluded_source_ids()),
         )
         api_app = build_api_app(
             ingest_token=settings.INTEL_INGEST_TOKEN,

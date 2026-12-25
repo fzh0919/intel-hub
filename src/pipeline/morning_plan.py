@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from src.engine.preferences import overlooked, rank_of
 from src.common.schemas import MorningPlan
 from src.common.topics import ACTIVE_TOPICS, topic_cap, topic_priority
 from src.common.story_match import is_same_event, previous_issue_key
@@ -171,6 +172,10 @@ def _memory_signature(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _entry_story(row: dict[str, Any]) -> dict[str, Any]:
+    return {"topic": row["topic"], "entry_ids": [int(row["id"])], "headline_hint": _entry_headline(row)[:160]}
+
+
 def _previous_pm_cutoff(memory: list[dict[str, Any]], target_date: str) -> int | None:
     pm_key = previous_issue_key(target_date, "pm")
     stamps: list[int] = []
@@ -210,9 +215,9 @@ def _filter_stale_entries(
     return kept, stale_dropped
 
 
-def _row_rank(row: dict[str, Any]) -> tuple[int, int, int]:
+def _row_rank(row: dict[str, Any]) -> tuple[float, int, int]:
     return (
-        -int(row.get("importance_score") or 0),
+        -rank_of(row),
         -int(row.get("published_at_ms") or 0),
         int(row.get("id") or 0),
     )
@@ -307,8 +312,12 @@ async def build_morning_plan(
             stage="morning_plan", system_prompt=system, user_prompt=user,
             schema_cls=MorningPlan, max_tokens=8192,
         )
+        stories = [_as_dict(story) for story in getattr(result, "stories", []) or []]
+        if stories:
+            missed = overlooked(by_topic, [story.get("entry_ids") or [] for story in stories])
+            stories = [*(_entry_story(row) for row in missed), *stories]
         plan_by_topic, skipped = validate_plan_stories(
-            list(getattr(result, "stories", []) or []),
+            stories,
             run_key=run_key, allowed_ids=allowed_ids,
             memory_refs=memory_refs, max_total_stories=max_total_stories,
         )

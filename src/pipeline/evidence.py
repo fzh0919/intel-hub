@@ -14,8 +14,10 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
+from src.engine.preferences import followed_label, is_muted
 from src.common.fingerprint import is_reprint
 from src.common.numbers import Quantity, find_quantities, is_supported, source_quantities, unsupported
+from src.common.text_norm import first_sentence
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,12 @@ _LABELS = {
     "discussion": ("仅社区讨论", "Discussion only"),
     "unreviewed": ("未复核", "Not reviewed"),
 }
+
+
+def follow_note(story: dict[str, Any]) -> str:
+    """Say why a story was moved up, or return an empty string."""
+    followed = (story.get("enrichment_stats") or {}).get("followed")
+    return f"因为你关注{followed}" if followed else ""
 
 
 def evidence_labels(story: dict[str, Any]) -> tuple[str, str]:
@@ -58,7 +66,10 @@ def _text_of(row: dict[str, Any]) -> str:
     return f"{title}\n{row.get('title_zh') or ''}\n{row.get('summary_zh') or ''}\n{claims}"
 
 
-def _independent_publishers(entries: Sequence[dict[str, Any]], confirming: Iterable[dict[str, Any]]) -> list[str]:
+def independent_publishers(
+    entries: Sequence[dict[str, Any]], confirming: Iterable[dict[str, Any]] = ()
+) -> list[str]:
+    """Return publishers that reported on their own: no reprints, no discussion sites."""
     publishers: list[str] = []
     texts: list[str] = []
     for row in entries:
@@ -152,11 +163,15 @@ def _review(
     confirming = [
         row for row in web.get("facts_web") or []
         if any(is_supported(claim, source_quantities([str(row.get("content") or "")])) for claim in stated)]
-    publishers = _independent_publishers(entries, confirming)
+    publishers = independent_publishers(entries, confirming)
     level = "multiple" if len(publishers) > 1 else "single" if publishers else "discussion"
     story["enrichment_stats"] = {
         **(story.get("enrichment_stats") or {}),
         "evidence": {"level": "unreviewed" if degraded else level, "publishers": publishers[:8], "removed": removed}}
+    if followed := followed_label(entries):
+        story["enrichment_stats"]["followed"] = followed
+    if is_muted(entries):
+        story[keys[0]] = first_sentence(story[keys[0]])
     if removed:
         logger.info("Removed %d unsupported number statement(s) from '%s'", removed, str(story.get("headline"))[:40])
 

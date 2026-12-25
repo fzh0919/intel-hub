@@ -7,6 +7,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from src.engine.preferences import rank_of
 from src.common.schemas import BriefStorySummary, EveningStoryPlanItem
 from src.common.topics import ACTIVE_TOPICS, topic_cap
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
@@ -59,8 +60,8 @@ def _deterministic_item(topic: str, row: dict[str, Any]) -> EveningStoryPlanItem
         fact_query=title[:200], community_query=title[:200], expert_query=title[:200])
 
 
-def _item_score(item: EveningStoryPlanItem, entries_by_id: dict[int, dict[str, Any]]) -> int:
-    scores = [int((entries_by_id.get(i) or {}).get("importance_score") or 0) for i in item.entry_ids]
+def _item_score(item: EveningStoryPlanItem, entries_by_id: dict[int, dict[str, Any]]) -> float:
+    scores = [rank_of(entries_by_id.get(i) or {}) for i in item.entry_ids]
     return max(scores, default=0)
 
 
@@ -166,7 +167,7 @@ def _pop_upgradeable(
 
 def _next_score(
     queue: list[EveningStoryPlanItem], used: set[int], entries_by_id: dict[int, dict[str, Any]]
-) -> int:
+) -> float:
     for item in queue:
         if _unused_ids(item, used):
             return _item_score(item, entries_by_id)
@@ -175,7 +176,7 @@ def _next_score(
 
 def _sorted_rows(by_topic: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
     return {
-        topic: sorted(rows or [], key=lambda r: (-int(r.get("importance_score") or 0),
+        topic: sorted(rows or [], key=lambda r: (-rank_of(r),
                                                   -int(r.get("published_at_ms") or 0)))
         for topic, rows in (by_topic or {}).items() if topic in ACTIVE_TOPICS
     }

@@ -467,7 +467,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                     any("HTTP 403 from https://example.org/rss" in text for text in recent)
                 )
                 self.assertTrue(any("LLM 配额状态" in text for text in recent))
-                self.assertTrue(any("PENDING=2" in text for text in recent))
+                self.assertTrue(any("排队处理：3 条" in text for text in recent))
                 self.assertTrue(any("4 条报道归为 3 件事" in text for text in recent))
                 self.assertTrue(any(d.get("status") == "SENT" for d in repos.digests.values()))
                 self.assertTrue(

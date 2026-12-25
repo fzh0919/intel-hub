@@ -11,7 +11,7 @@ from typing import Any, Literal
 from src.bot.browse import story_buttons
 from src.bot.replies import Buttons
 from src.briefing_preview import PreviewDigestRepo, PreviewStoryRepo
-from src.common.time_utils import ms_to_uk_date, ms_to_uk_dt, now_utc_ms
+from src.common.time_utils import ms_to_uk_date, ms_to_uk_dt, now_utc_ms, shift_uk_date, uk_local_ms
 from src.config import EnvSettings, PipelineConfig
 from src.ops_notifier import alert_brief_fallback
 from src.pipeline.digest_synthesizer import run_daily_digest
@@ -132,6 +132,16 @@ class BriefingService:
         # Never blast a stale morning brief right next to the evening digest.
         start = (self._cfg.morning_brief_hour_uk, self._cfg.morning_brief_minute_uk)
         return clock >= start and uk_dt.hour < self._cfg.daily_digest_hour_uk
+
+    def next_issue(self, ts_ms: int) -> tuple[Edition, int]:
+        """Return the edition that is due next and its scheduled time."""
+        cfg, today = self._cfg, ms_to_uk_date(ts_ms)
+        slots: list[tuple[Edition, int]] = []
+        for day in (today, shift_uk_date(today, 1)):
+            if cfg.morning_brief_enabled:
+                slots.append(("am", uk_local_ms(day, cfg.morning_brief_hour_uk, cfg.morning_brief_minute_uk)))
+            slots.append(("pm", uk_local_ms(day, cfg.daily_digest_hour_uk, cfg.daily_digest_minute_uk)))
+        return next(slot for slot in slots if slot[1] > ts_ms)
 
     # --- Synthesis --------------------------------------------------------------------
 

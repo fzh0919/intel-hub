@@ -316,6 +316,20 @@ class RawRepo:
             )
         return next_status
 
+    async def requeue_failed(self) -> int:
+        """Give failed items another round; those already scored continue at extraction."""
+        async with self.db.write_tx() as conn:
+            return conn.execute(
+                "UPDATE raw_items SET status = CASE WHEN triaged_at_ms IS NULL THEN 'PENDING' ELSE 'TRIAGED' END, "
+                "retry_count = 0 WHERE status = 'FAILED' AND raw_text IS NOT NULL").rowcount
+
+    async def dismiss_failed(self) -> int:
+        """Stop reporting failed items; the last error stays on the row."""
+        async with self.db.write_tx() as conn:
+            return conn.execute(
+                "UPDATE raw_items SET status = 'REJECTED', triage_reason = 'dismissed after errors' "
+                "WHERE status = 'FAILED'").rowcount
+
     async def count_by_status(self) -> dict[str, int]:
         """Return item counts grouped by raw_items.status."""
         counts = {status: 0 for status in _STATUS_KEYS}

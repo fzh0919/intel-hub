@@ -243,6 +243,19 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     ON llm_usage_logs(uk_date, stage);
     """,
     """
+    CREATE TABLE IF NOT EXISTS llm_usage_daily (
+        uk_date TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        model_name TEXT NOT NULL,
+        calls INTEGER NOT NULL,
+        failures INTEGER NOT NULL,
+        prompt_tokens INTEGER NOT NULL,
+        cached_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        PRIMARY KEY (uk_date, stage, model_name)
+    );
+    """,
+    """
     CREATE TABLE IF NOT EXISTS app_state (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -281,6 +294,30 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         raw_item_id INTEGER PRIMARY KEY REFERENCES raw_items(id) ON DELETE CASCADE,
         simhash INTEGER NOT NULL,
         created_at_ms INTEGER NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS preferences (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL CHECK (kind IN ('follow', 'mute')),
+        target_type TEXT NOT NULL CHECK (target_type IN ('term', 'topic', 'source')),
+        target TEXT NOT NULL,
+        label TEXT NOT NULL,
+        until_ms INTEGER,
+        created_at_ms INTEGER NOT NULL,
+        UNIQUE (target_type, target)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS story_votes (
+        run_key TEXT NOT NULL,
+        story_code TEXT NOT NULL,
+        vote INTEGER NOT NULL CHECK (vote IN (-1, 1)),
+        topic TEXT NOT NULL,
+        entities_json TEXT NOT NULL,
+        sources_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (run_key, story_code)
     );
     """,
 )

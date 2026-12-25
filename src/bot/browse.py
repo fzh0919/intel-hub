@@ -6,12 +6,13 @@ import html
 import re
 from typing import Any
 
+from src.bot.preference_commands import story_actions
 from src.bot.replies import Button, Buttons, CommandPlan, in_rows
 from src.common.date_window import find_date_window
 from src.common.topics import ACTIVE_TOPICS, TOPIC_LABELS
 from src.common.story_ref import parse_story_ref
 from src.common.time_utils import ms_to_uk_dt, now_utc_ms
-from src.pipeline.evidence import evidence_labels
+from src.pipeline.evidence import evidence_labels, follow_note
 from src.pipeline.digest_synthesizer import format_html_link, split_telegram_html
 
 _PAGE_SIZE = 6
@@ -100,10 +101,10 @@ class Browser:
         if len(await self._query.list_storyline(ref.code, uk_date=str(story["uk_date"]))) > 1:
             row.append(Button("故事线", f"/line {reference}"))
         evidence = evidence_labels(story)[0]
-        place += f" · {evidence}" if evidence else ""
+        place = " · ".join(filter(None, [place, evidence, follow_note(story)]))
         return CommandPlan(
             split_telegram_html(blocks, header=f"<i>{html.escape(place)}</i>"),
-            buttons=[row, [Button("回到列表", "/today")]])
+            buttons=[row, *story_actions(story), [Button("回到列表", "/today")]])
 
     async def storyline(self, arg: str) -> CommandPlan:
         """Show how a story developed from issue to issue."""

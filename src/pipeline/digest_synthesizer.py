@@ -13,6 +13,7 @@ from src.common.schemas import EveningSelectionPlan, EveningStoryDossier, Evenin
 from src.common.topics import ACTIVE_TOPICS
 from src.common.time_utils import ms_to_uk_date, now_utc_ms
 from src.engine.event_pool import with_related
+from src.engine.preferences import is_muted, overlooked
 from src.pipeline.briefing_html import (
     build_funnel_stats, format_html_link, render_evening_issue,
     safe_http_url, split_telegram_html, strip_html_tags,
@@ -263,7 +264,7 @@ async def _load_local_entries(
         return hydrated
     try:
         for row in await fetch(ids):
-            hydrated[int(row["id"])] = row
+            hydrated[int(row["id"])] = {**hydrated.get(int(row["id"]), {}), **row}
     except Exception as exc:  # raw hydration is best-effort; summaries still render
         logger.warning("get_entries_with_raw failed; using hydrated summaries: %s", type(exc).__name__)
     return hydrated
@@ -319,6 +320,11 @@ async def _select_plan(
         logger.warning("Evening selection fallback (%s): %s", type(exc).__name__, exc)
         raw_items = _fallback_plan(by_topic, min_per_topic)
     entries_by_id = {int(row["id"]): row for rows in by_topic.values() for row in rows}
+    missed = overlooked(by_topic, [item.entry_ids for item in raw_items])
+    raw_items = [*(_deterministic_item(str(row["topic"]), row) for row in missed), *raw_items]
+    raw_items = [
+        item.model_copy(update={"tier": "brief"})
+        if is_muted(entries_by_id[i] for i in item.entry_ids if i in entries_by_id) else item for item in raw_items]
     raw_items, merged_exclude, stale_dropped = filter_repeats(
         raw_items, memory, entries_by_id, cutoff_ms=yesterday_cutoff_ms,
         exclude_ids=exclude_ids, run_key=run_key)

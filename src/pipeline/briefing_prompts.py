@@ -11,7 +11,7 @@ from src.common.schemas import EveningStoryPlanItem
 from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK, hub_scope, topic_guide, topic_priority, topics_enum
 from src.common.text_norm import wrap_untrusted
 from src.pipeline.briefing_packing import (  # noqa: F401  (re-exported for callers/tests)
-    _pack_entries, _pack_entries_fair, _safe, _uk, build_brief_story_prompts,
+    reader_rules, _pack_entries, _pack_entries_fair, _safe, _uk, build_brief_story_prompts,
 )
 from src.pipeline.prompts import _READABLE_ZH_STYLE, THIN_EVIDENCE_RULE, THIN_EVIDENCE_SCHEMA, _system_guard
 PLAIN_READABLE_ZH_STYLE = _READABLE_ZH_STYLE
@@ -151,7 +151,7 @@ def build_morning_plan_prompts(
         "be short; at most 5 stories per topic and at most "
         f"{int(max_total_stories)} stories total. entry_ids must come from candidate intel ids only "
         "(never invent ids), <=10 per story. headline_hint <= 60 Chinese chars; reuse storyline_key "
-        "when continuing. Output JSON only.\n\n"
+        f"when continuing. {reader_rules(by_topic)}Output JSON only.\n\n"
         f"{wrapped}"
     )
     return system, user

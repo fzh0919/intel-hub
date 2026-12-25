@@ -55,7 +55,8 @@ class QueryService:
             k.strip().lower(): v for k, v in (alias_lookup or {}).items() if k.strip()
         }
 
-    def _resolve_canonical(self, raw_id: str | None) -> str | None:
+    def entity_id(self, raw_id: str | None) -> str | None:
+        """Return the stored id of a typed entity name, following configured aliases."""
         if raw_id is None:
             return None
         cleaned = raw_id.strip()
@@ -79,7 +80,7 @@ class QueryService:
         offset: int = 0,
     ) -> tuple[int, list[dict[str, Any]]]:
         """Search distilled intel entries with alias-aware entity filtering."""
-        resolved_entity = self._resolve_canonical(canonical_id)
+        resolved_entity = self.entity_id(canonical_id)
         return await self.intel_repo.query_intel(
             topic=topic,
             canonical_id=resolved_entity,
@@ -102,7 +103,7 @@ class QueryService:
         now_ms: int | None = None,
     ) -> dict[str, Any] | None:
         """Fetch chronological entity timeline, resolving known aliases first."""
-        resolved = self._resolve_canonical(canonical_id)
+        resolved = self.entity_id(canonical_id)
         if not resolved:
             return None
         return await self.entity_repo.get_entity_timeline(

@@ -28,6 +28,19 @@ def _uk(ms: Any) -> str:
         return "unknown"
 
 
+def reader_rules(by_topic: dict[str, list[dict[str, Any]]]) -> str:
+    """Explain the reader's marks on candidates, if there are any. The names behind them stay local."""
+    rows = [row for topic_rows in by_topic.values() for row in topic_rows]
+    rules = ""
+    if any(row.get("followed") for row in rows):
+        rules += (
+            "Entries marked reader_follows match something the reader follows: treat them as 2 points more "
+            "important, but keep at least 3 important stories without that mark. ")
+    if any(row.get("muted") for row in rows):
+        rules += "Entries marked brief_only may only appear as a brief or one-line story. "
+    return rules
+
+
 def _pack_item(
     row: dict[str, Any],
     *,
@@ -51,6 +64,10 @@ def _pack_item(
         "url": _safe(row.get("url"), 400),
         "storyline_key": _safe(row.get("storyline_key"), 80),
     }
+    if row.get("followed"):
+        item["reader_follows"] = True
+    if row.get("muted"):
+        item["brief_only"] = True
     if body_chars:
         item["raw_text"] = _safe(row.get("raw_text"), body_chars)
     quotes = [_safe(quote, 240) for quote in (row.get("quotes") or [])[:4]]

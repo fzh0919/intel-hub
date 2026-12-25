@@ -85,7 +85,7 @@ def _render_chunks(
                 blocks.append("• " + format_follow_up_line(item, html=True))
             else:
                 blocks.append(_render_chunk_item(item, entries_by_id))
-    blocks.append("<i>💬 回复 /ask M1 可追问单条详情，晚间 20:00 对持续发酵事件做深度拆解</i>")
+    blocks.append(f"<i>💬 回复 /ask M1 可追问单条详情，晚间 {issue_time('evening')} 对持续发酵事件做深度拆解</i>")
     return split_telegram_html(blocks, header=header, max_chars=3800)
 
 

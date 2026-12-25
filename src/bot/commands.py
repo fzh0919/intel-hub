@@ -9,10 +9,12 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from src.common.issue_clock import zone_label
 from src.bot.assistant import Assistant
 from src.bot.browse import Browser, story_buttons
 from src.bot.conversation import Conversation, StateStore
+from src.bot.preference_commands import PreferenceCommands
+from src.bot.status_report import StatusReport
+from src.storage.db.preference_repo import PreferenceRepo
 from src.bot.replies import CommandPlan, RequestContext
 from src.bot.source_commands import SourceCommands, subscribe_button
 from src.briefing_service import BriefingService, Edition
@@ -49,9 +51,11 @@ def _edition_token(raw: str) -> Edition | None:
 BOT_MENU: list[tuple[str, str]] = [
     ("today", "最新简报，点编号看详情"),
     ("find", "找旧闻，可带时间和主题"),
+    ("follow", "关注公司、人物或主题"),
     ("weekly", "最新周报"),
     ("sources", "信源状态与管理"),
-    ("status", "系统状态"),
+    ("settings", "关注、少看、突发提醒"),
+    ("status", "现在一切正常吗"),
     ("new", "换个话题，不参考前面的对话"),
     ("help", "使用说明"),
 ]
@@ -77,6 +81,7 @@ class BotCommands:
         qa_web_mode: str = "auto",
         state: StateStore | None = None,
         source_registry: SourceRegistry | None = None,
+        preferences: PreferenceRepo | None = None,
     ) -> None:
         self._collector_manager = collector_manager
         self._query_service = query_service
@@ -94,7 +99,22 @@ class BotCommands:
         self._assistant = Assistant(
             llm_client=llm_client, query_service=query_service, rate_limiter=rate_limiter,
             conversation=Conversation(state), web_search=web_search, web_mode=qa_web_mode)
+        self._status = StatusReport(
+            raw_repo=raw_repo, digest_repo=digest_repo, query_service=query_service, rate_limiter=rate_limiter, db=db,
+            web_search=web_search, web_mode=qa_web_mode, briefings=briefings, source_registry=source_registry)
+        self._reader = (
+            PreferenceCommands(
+                preferences, query_service, state,
+                is_source=lambda name: source_registry is not None and source_registry.get(name) is not None)
+            if preferences is not None and state is not None else None)
         self._handlers: dict[str, Handler] = self._build_handlers()
+
+    def _preference_handlers(self, plan: Callable[[Callable[[str], Awaitable[CommandPlan]]], Handler]) -> dict[str, Handler]:
+        if self._reader is None:
+            return {}
+        return {
+            "/follow": plan(self._reader.follow), "/mute": plan(self._reader.mute),
+            "/rate": plan(self._reader.rate), "/settings": plan(self._reader.settings)}
 
     def _build_handlers(self) -> dict[str, Handler]:
         def _text(render: Callable[[str], Awaitable[str]]) -> Handler:
@@ -124,8 +144,9 @@ class BotCommands:
             "/digest": _plan(self._cmd_digest),
             "/entity": _plan(self._cmd_entity),
             "/sources": _plan(self._cmd_sources),
-            "/quota": _text(self._cmd_quota),
-            "/status": _text(self._cmd_status),
+            "/quota": _plan(lambda _arg: self._status.quota()),
+            "/status": _plan(self._status.status),
+            **self._preference_handlers(_plan),
         }
 
     async def dispatch(self, raw_text: str) -> list[str]:
@@ -170,6 +191,9 @@ class BotCommands:
             "/weekly 最新周报\n\n"
             "<b>问某一条</b>\n"
             "<code>E6 影响谁</code> 问最新一期；<code>12-18 晚 E6</code> 问那一期\n\n"
+            "<b>按你的口味</b>\n"
+            "<code>/follow 英伟达</code> 往前排，<code>/mute 7天 加密货币</code> 先别给我看\n"
+            "/settings 查看和撤销关注、少看、评分，开关突发提醒\n\n"
             "<b>管理</b>\n"
             "直接发链接就会收进档案\n"
             "/sources 信源状态，添加、停用、测试\n"
@@ -345,55 +369,3 @@ class BotCommands:
         if self._sources is None:
             return CommandPlan(["当前实例未启用信源管理。"])
         return await self._sources.run(arg)
-
-    async def _cmd_quota(self, _arg: str) -> str:
-        snap = await self._rate_limiter.get_quota_snapshot()
-        lines = [
-            f"<b>LLM 配额状态 ({html.escape(str(snap['state']))})</b>",
-            f"• UTC 日期：<code>{html.escape(str(snap['utc_date']))}</code> ({zone_label()}: <code>{html.escape(str(snap['uk_date']))}</code>)",
-            f"• 请求数：{snap['requests_used']} / {snap['daily_request_budget']} "
-            f"(通用剩余 {snap['general_remaining_requests']} · 预留剩余 {snap['reserved_remaining_requests']})",
-            f"• Token：{snap['tokens_used']:,} / {snap['daily_token_budget']:,} "
-            f"(通用剩余 {snap['general_remaining_tokens']:,})",
-            f"• 80% 通用暂停：<code>{snap['general_paused']}</code> · 冷却：{snap['cooldown_remaining_sec']}s",
-        ]
-        if self._web_search is not None and getattr(self._web_search, "enabled", False):
-            try:
-                ws = await self._web_search.get_usage_snapshot()
-            except Exception as exc:  # noqa: BLE001 - quota view must never fail the whole command
-                logger.warning("/quota Tavily snapshot unavailable: %s", type(exc).__name__)
-                lines.append("• Tavily 联网：计数暂不可用（可继续使用 LLM 配额）")
-            else:
-                key_parts = [
-                    f"{html.escape(str(k['label']))} {k['used']}/{k['limit']}"
-                    + (" (已满)" if k.get("exhausted") else "")
-                    + (" (无效)" if k.get("invalid") else "")
-                    for k in ws.get("keys") or []
-                ]
-                lines.append(
-                    f"• Tavily 联网 ({html.escape(str(ws['month']))})：{' · '.join(key_parts)} "
-                    f"（合计 {ws['total_used']}/{ws['total_limit']} · 模式 <code>{html.escape(self._qa_web_mode)}</code>）"
-                )
-        return "\n".join(lines)
-
-    async def _cmd_status(self, _arg: str) -> str:
-        counts = await self._raw_repo.count_by_status()
-        db_bytes = await self._db.db_size_bytes() if self._db else 0
-        db_mb = db_bytes / (1024.0 * 1024.0)
-        latest = await self._query_service.get_latest_digest()
-        last_digest = f"{latest['uk_date']} ({latest.get('status')})" if latest else "无"
-        return (
-            "<b>Intel Hub 系统状态</b>\n"
-            f"• 队列：PENDING={counts.get('PENDING', 0)} · TRIAGED={counts.get('TRIAGED', 0)} · "
-            f"EXTRACTED={counts.get('EXTRACTED', 0)} · REJECTED={counts.get('REJECTED', 0)} · "
-            f"FAILED={counts.get('FAILED', 0)}\n"
-            f"{await self._merge_line()}"
-            f"• SQLite 体积：<code>{db_mb:.2f} MiB</code>\n"
-            f"• 最新日报：<code>{html.escape(last_digest, quote=True)}</code>"
-        )
-
-    async def _merge_line(self) -> str:
-        stats = await self._query_service.merge_stats(now_utc_ms() - 3 * 86_400_000)
-        if not stats.get("entries"):
-            return ""
-        return f"• 近 3 天 {stats['entries']} 条报道归为 {stats['events']} 件事，其中转载 {stats['reprints']} 条\n"

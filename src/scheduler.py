@@ -8,6 +8,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from src.breaking_alerts import BreakingAlerts
 from src.briefing_service import SYNTHESIS_TIMEOUT_SEC, BriefingService, Edition
 from src.common.time_utils import (
     ms_to_uk_date,
@@ -52,6 +53,7 @@ class Scheduler:
         now_ms_fn: Callable[[], int] = now_utc_ms,
         mono_fn: Callable[[], float] = time.monotonic,
         tick_seconds: float = 30.0,
+        alerts: BreakingAlerts | None = None,
     ) -> None:
         self._briefings = briefings
         self._collector_manager = collector_manager
@@ -63,6 +65,7 @@ class Scheduler:
         self._beat = beat_fn
         self._now_ms_fn = now_ms_fn
         self._mono_fn = mono_fn
+        self._alerts = alerts
         self._tick_seconds = max(0.01, float(tick_seconds))
         self._secrets = settings.secret_values()
 
@@ -180,7 +183,10 @@ class Scheduler:
         """Produce whichever briefing is due; one failing job never blocks the next."""
         ts_ms = now_ms if now_ms is not None else self._now_ms_fn()
         errors: list[Exception] = []
-        for job in (self._morning_job, self._evening_job, self._weekly_job):
+        jobs: list[Callable[[int], Awaitable[Any]]] = [self._morning_job, self._evening_job, self._weekly_job]
+        if self._alerts is not None:
+            jobs.append(self._alerts.run)
+        for job in jobs:
             try:
                 await self._run_phase("briefing", job(ts_ms), SYNTHESIS_TIMEOUT_SEC)
             except Exception as exc:
