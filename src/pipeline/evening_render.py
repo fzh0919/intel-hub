@@ -7,9 +7,11 @@ import json
 import logging
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS
+from src.common.issue_clock import issue_time
+from src.common.topics import ACTIVE_TOPICS, TOPIC_LABELS
+from src.pipeline.evidence import evidence_labels
 from src.pipeline.briefing_html import (
-    TOPIC_LABELS, format_follow_up_line, format_html_link, format_prior_label,
+    format_follow_up_line, format_html_link, format_prior_label,
     safe_http_url, split_telegram_html,
 )
 
@@ -32,6 +34,11 @@ def is_major_turn(story: dict[str, Any]) -> bool:
     return _is_follow_up(story) and bool(story.get("major_turn"))
 
 
+def _evidence_tag(story: dict[str, Any]) -> str:
+    label = evidence_labels(story)[0]
+    return f"（{label.replace('（', ' ').replace('）', '')}）" if label else ""
+
+
 def _major_turn_tag(story: dict[str, Any]) -> str:
     return f"跟进 · 重大进展 · 前情 {format_prior_label(str(story.get('follow_up_of') or ''))}"
 
@@ -42,11 +49,11 @@ def _render_story_block(story: dict[str, Any]) -> list[str]:
     major = f" <i>{_esc(_major_turn_tag(story))}</i>" if is_major_turn(story) else ""
     if str(story.get("tier") or "deep") == "brief":
         return [f"<b>[{story['story_code']}] {_esc(story['headline'])}</b> <i>(简讯)</i>{major}",
-                f"<b>简讯：</b>{_esc(story['facts_text'])}"]
+                f"<b>简讯{_evidence_tag(story)}：</b>{_esc(story['facts_text'])}"]
     tags = (" <i>(早报追踪升级)</i>" if story.get("upgraded_from_morning") else ""
             ) + (" <i>(GitHub 前沿项目)</i>" if story.get("is_github_spotlight") else "") + major
     blocks = [f"<b>[{story['story_code']}] {_esc(story['headline'])}</b>{tags}",
-              f"<b>事实：</b>{_esc(story['facts_text'])}"]
+              f"<b>事实{_evidence_tag(story)}：</b>{_esc(story['facts_text'])}"]
     if str(story.get("perspectives_text") or "").strip():
         blocks.append(f"<b>立场：</b>{_esc(story['perspectives_text'])}")
     if str(story.get("community_text") or "").strip():
@@ -74,7 +81,7 @@ def _topic_chunks(topic: str, position: int, target_date: str, rows: list[dict[s
 
 
 def _render_markdown(run_key: str, stories: list[dict[str, Any]]) -> str:
-    lines = [f"# Intel Hub Evening Deep Digest — {run_key} (20:00 UK)", ""]
+    lines = [f"# Intel Hub Evening Deep Digest — {run_key} ({issue_time('evening')})", ""]
     for topic in ACTIVE_TOPICS:
         rows = [story for story in stories if story["topic"] == topic]
         if not rows:
@@ -87,7 +94,7 @@ def _render_markdown(run_key: str, stories: list[dict[str, Any]]) -> str:
             major = f" ({_major_turn_tag(story)})" if is_major_turn(story) else ""
             if str(story.get("tier") or "deep") == "brief":
                 lines.extend([f"### [{story['story_code']}] {story['headline']} (简讯){major}",
-                              f"- **简讯**: {story['facts_text']}"])
+                              f"- **简讯{_evidence_tag(story)}**: {story['facts_text']}"])
                 first_link = (story.get("links") or [None])[0]
                 url = first_link[1] if isinstance(first_link, (list, tuple)) and len(first_link) == 2 else None
                 if not url and story.get("web_sources"):
@@ -98,7 +105,7 @@ def _render_markdown(run_key: str, stories: list[dict[str, Any]]) -> str:
                 lines.append("")
                 continue
             lines.extend([f"### [{story['story_code']}] {story['headline']}{major}",
-                          f"- **事实**: {story['facts_text']}"]
+                          f"- **事实{_evidence_tag(story)}**: {story['facts_text']}"]
                          + ([f"- **立场**: {story['perspectives_text']}"] if story.get("perspectives_text") else [])
                          + ([f"- **社区与大佬**: {story['community_text']}"] if story.get("community_text") else []))
             lines.append("")

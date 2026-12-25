@@ -124,7 +124,7 @@ class TranslatedVisualBlocks(_Loose):
         if not isinstance(data, dict):
             return {}
         out: dict[str, Any] = {key: str(data.get(key) or "") for key in ("deck", "figures_note")}
-        models = {**_SUB_MODELS, "key_figures": TranslatedKeyFigure}
+        models: dict[str, type[BaseModel]] = {**_SUB_MODELS, "key_figures": TranslatedKeyFigure}
         for key, model in models.items():
             raw = data.get(key)
             if raw is None:

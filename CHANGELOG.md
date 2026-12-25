@@ -4,6 +4,128 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
+## [0.9.0] - Unreleased
+
+A release about you: what you follow, when you read, which sections you get, and what to do when something breaks.
+
+### Added
+
+- `/follow` a company, person, keyword or section; `/mute` one for 7 days, 30 days or for good; rate stories as `有用` or `没用`. Followed items move up and say why. Every issue keeps at least three important stories you do not follow, and a muted event of 9 points or more still gets one line. `/settings` shows and undoes all of it.
+- Breaking alerts, off by default: 9 points or more, two independent publishers, and either followed or a headline. At most three a day, none between 22:30 and 07:30.
+- `time_zone` and `topics` (1 to 8 sections with your own names and scopes) in `config.yaml`.
+- HTML edition: opens from a short view, with `全部展开`, previous and next, a button that copies the item's command, and links that open the item in the bot. It prints in full, follows the system's dark mode and works from the keyboard.
+- Weekly review with sources for every claim, a check of last week's outlook (right, wrong or still open), an HTML edition and resumable delivery.
+- A backup model endpoint (`LLM_FALLBACK_*`) that takes over while the main one keeps failing, and local models over `http://` on private addresses (`LLM_ALLOW_PRIVATE_HTTP`).
+- `python -m src.main --dry-run am|pm|weekly` writes a briefing without sending it. `python -m src.doctor` checks settings, model, Telegram, storage and sources, and says how to fix what is wrong.
+- API: entries, briefings, stories, events, weekly reviews, source health and usage, page by page. [`docs/openapi.json`](docs/openapi.json) is generated from the code and checked in CI.
+
+### Changed
+
+- `/status` answers in sentences: whether everything works, and otherwise what is wrong and what to do.
+- During a Telegram outage the bot polls at growing intervals (up to 30 seconds) and logs the 1st, 2nd, 4th, 8th… failure instead of every one.
+- Schedule settings no longer need the `_uk` suffix; the old names still work.
+
+### Upgrade
+
+- No manual step: a 0.5.1 database and `config.yaml` start as they are, and 0.5.1 can open the database again.
+- Schedules stay at UK time until you set `time_zone`. When you change it, change the hours too if the briefing should arrive at the same moment.
+- Weekly reviews stored before this release have no outlook to check, so the first new one skips that part.
+
+## [0.8.0] - Unreleased
+
+A content release: fewer repeats, and every story says what it rests on.
+
+### Added
+
+- Evidence labels, set by code: `多源印证（N 家）` (independent publishers), `单一来源`, `仅社区讨论` or `未复核` (the model failed and a stored summary is shown). Reprints and discussion threads do not count as sources. They replace the fixed heading `核实事实`.
+- Every checkable number in a briefing is looked up in its sources, across notations (`3.5 亿` and `$347.8 million`, `50 个基点` and `0.5%`). A statement whose number no source contains is removed; if nothing else would remain it is marked `（数字未能核对）`.
+- `30 秒速览` at the top of each briefing: the three leading stories in one sentence each.
+- Storylines: stories continue reports of the last 14 days instead of only the day before, and the `故事线` button (`/line`) lists how a story developed.
+- Reports of the same event are grouped. An entry shows the other reports, `这条不是同一件事` separates a wrong match, and `/status` counts both. Briefings use the groups only with `event_merging: on`; the default `shadow` lets you check them first.
+- An evening with nothing worth reporting says why instead of being filled up.
+- `scripts/compare_extractors.py` compares article extraction on saved pages.
+
+### Changed
+
+- Items are scored eight per request; whatever the model skips or gets wrong is scored alone. A reprint reuses the extraction of the original.
+- Articles are read with trafilatura, so menus and teasers no longer reach the model. `article_extractor: builtin` restores the old extraction.
+- Answers resolve references against the archive: an unknown one is shown as `（出处无法核对）` instead of disappearing, and an answer without any says so. When the evidence does not settle a question, the answer gives a conclusion, its basis and what was not found. One event takes at most two of the places in an answer.
+- An interrupted briefing continues from its finished stories for up to three hours.
+- The text behind entries used in a briefing is kept for 90 days. Everything else still follows `RAW_TEXT_RETENTION_DAYS`.
+
+### Upgrade
+
+- New tables and one new column are added on first start; stored rows do not change, and 0.7.0 can open the database again.
+- After a few days with `event_merging: shadow`, look at some groups in `/entry`, then set `on`.
+- New dependency: trafilatura (Apache-2.0) with lxml.
+
+## [0.7.0] - Unreleased
+
+An interaction release: reading, asking, finding old news and managing sources no longer need typed commands.
+
+### Added
+
+- Plain text is a question. A follow-up such as `那对股价呢？` keeps the subject for 30 minutes, also across a restart; replying to a message asks about that message; `/new` starts over.
+- Buttons below every briefing open an item's facts, viewpoints and sources without a model call. They stay tied to their own issue.
+- `/today` (latest day, by topic), `/find` (archive search by keyword, topic and period, with pages), `/weekly`, and a Telegram command menu.
+- `12-18 晚 E6` or `昨晚 E3` refers to an item of a past issue.
+- `/sources` manages sources: send a site, feed, YouTube channel or subreddit, look at samples, pick a topic. Sources can be tested, switched off and on, and removed when they were added in the chat.
+- `scripts/eval_retrieval.py` measures archive search on a set of questions; a small sample runs in CI.
+
+### Changed
+
+- Questions naming a day, week, month or range are answered from that period only: `昨天`, `上周五`, `过去两周`, `12 月 1 日到 7 日`.
+- `qa_web_mode` defaults to `auto`: a web search runs when the archive has too little, and the `联网再查` button runs one on demand. An explicit `always` in your `config.yaml` is kept.
+- Slow requests show what is happening (archive, web, writing).
+- Archive searches run on two reader threads, so a search over a large archive no longer holds up the bot, the API or a briefing.
+- `/entity` accepts names with spaces.
+
+### Fixed
+
+- `昨天有什么大事` found nothing, and questions worded differently from the archive found nothing when no phrase matched exactly.
+
+### Upgrade
+
+- No migration. Source changes made in the chat are stored in the database and applied on top of `config.yaml`, which is never rewritten.
+
+## [0.6.0] - Unreleased
+
+A reliability release: briefings arrive on time, nothing that was collected gets lost, and the bot answers while it works.
+
+### Added
+
+- Missed issues are caught up after downtime: last evening's digest before the next morning brief is due, and the weekly review within 48 hours.
+- `/cancel` stops running questions and page fetches. Slow requests are acknowledged within about a second and up to two run side by side; quick commands answer immediately in the meantime.
+- Daily verified database backups (7 daily, 4 weekly) in `backups/` next to the database, and `python -m src.backup_cli list|create|restore`.
+- Numbered data migrations (`PRAGMA user_version`). A copy of the database is kept before an upgrade changes existing rows.
+- CI runs ruff and mypy on the whole source tree, builds the image and checks that it starts, backs up and stops cleanly. Dependencies are installed from the hashed `requirements.lock`.
+
+### Changed
+
+- Collection, briefings and maintenance run in separate loops. A hanging source no longer delays a briefing, and the healthcheck reports a stall in any single component.
+- `/digest run` before the scheduled time sends a **preview**: it is marked as such, is stored under `archives/preview/`, and no longer replaces the scheduled issue. After the scheduled time it produces the official issue if that is still missing.
+- Sources are fetched in parallel (six hosts at a time, one request chain per host) with a limit of two minutes each. Items are stored as they arrive, so a timeout keeps what was already fetched.
+- Triage takes links you sent first, then the newest news. News still waiting after 72 hours is dropped instead of building an endless backlog.
+- `GET /api/v1/digests/latest` returns documented fields only. File paths and delivery bookkeeping are gone; `issue_date` and `edition` are new.
+
+### Fixed
+
+- A feed's ETag was remembered before its items were stored, so an item that failed once was never offered again. ETags are now saved after storage and survive restarts.
+- Chinese pages in GBK/GB18030 were stored as garbled text. Encodings are now read from headers, page metadata or the content; unreadable pages are rejected.
+- Entity ids dropped Chinese characters, merging names such as `腾讯AI` and `百度AI` into `AI`, and multi-word entities could not be looked up. Existing rows are repaired on upgrade.
+- One request refused by the model provider paused the whole pipeline for five minutes. Only the affected item fails now; repeated refusals still pause it.
+- Requests repeated after a rejected parameter were missing from the usage log, and providers that omit `usage` counted as zero tokens.
+- The weekly review received its stories newest first while being told they were chronological, and could miss the start of the week.
+- Telegram rate limits (HTTP 429) are waited out, a failed part of a long message stops the rest, and a restart no longer repeats the last command.
+- Publication times in the future are treated as estimates.
+
+### Upgrade
+
+- No manual migration. The first start copies the database to `backups/` and repairs entity ids; allow free disk space of about 1.2 times the database size.
+- Recommended: set `pipeline.max_sources_per_sweep: 0`. The old staggering is no longer needed.
+- API clients that read `archive_path` or `telegram_chunks_json` from `/digests/latest` must stop doing so.
+- Rolling back to 0.5.1 works with the same database.
+
 ## [0.5.1] - 2026-12-21
 
 ### Added
@@ -102,7 +224,7 @@ First public release. The code was made provider-neutral and every per-deploymen
 
 ### Known limitations
 
-- The container still runs as root; a non-root user is planned for `0.4.1` (see [`SECURITY.md`](./SECURITY.md#known-limitations)).
+- The container still runs as root; a non-root user is planned for `0.4.1` (see [`SECURITY.md`](./SECURITY.md)).
 
 ### Changed
 

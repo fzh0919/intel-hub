@@ -17,6 +17,7 @@ from src.engine.dedup import DedupService
 from src.engine.entity_normalizer import EntityNormalizer
 from src.engine.query_service import QueryService
 from src.main import IntelHubApp
+from src.storage.db.catalog_repo import CatalogRepo
 from src.storage.db.core import IntelDatabase
 from src.storage.db.digest_repo import DigestRepo
 from src.storage.db.entity_repo import EntityRepo
@@ -66,6 +67,7 @@ class TestApiRoutesEndToEnd(AioHTTPTestCase):
             query_service=self.query_service,
             db=self.db,
             raw_repo=self.raw_repo,
+            catalog=CatalogRepo(self.db),
             secrets=(INGEST_TOKEN, READ_TOKEN),
         )
 
@@ -278,6 +280,7 @@ class TestIntelHubAppLifecycle(unittest.IsolatedAsyncioTestCase):
                 query_service=query_service,
                 db=db,
                 raw_repo=raw_repo,
+                catalog=CatalogRepo(db),
                 ops_notifier=notifier,
             )
 

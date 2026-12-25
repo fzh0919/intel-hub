@@ -7,7 +7,8 @@ import logging
 import secrets
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS, TOPIC_FALLBACK
+from src.common.issue_clock import issue_time
+from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK
 from src.common.text_norm import scrub_untrusted_tags, wrap_untrusted
 from src.common.time_utils import ms_to_iso_uk
 from src.pipeline.prompts import _READABLE_ZH_STYLE, _system_guard
@@ -25,6 +26,19 @@ def _uk(ms: Any) -> str:
         return ms_to_iso_uk(int(ms))
     except (TypeError, ValueError):
         return "unknown"
+
+
+def reader_rules(by_topic: dict[str, list[dict[str, Any]]]) -> str:
+    """Explain the reader's marks on candidates, if there are any. The names behind them stay local."""
+    rows = [row for topic_rows in by_topic.values() for row in topic_rows]
+    rules = ""
+    if any(row.get("followed") for row in rows):
+        rules += (
+            "Entries marked reader_follows match something the reader follows: treat them as 2 points more "
+            "important, but keep at least 3 important stories without that mark. ")
+    if any(row.get("muted") for row in rows):
+        rules += "Entries marked brief_only may only appear as a brief or one-line story. "
+    return rules
 
 
 def _pack_item(
@@ -46,10 +60,14 @@ def _pack_item(
         "score": row.get("importance_score"),
         "source_id": _safe(row.get("source_id"), 80),
         "source_type": _safe(row.get("source_type"), 40),
-        "published_uk": _uk(row.get("published_at_ms")),
+        "published_local": _uk(row.get("published_at_ms")),
         "url": _safe(row.get("url"), 400),
         "storyline_key": _safe(row.get("storyline_key"), 80),
     }
+    if row.get("followed"):
+        item["reader_follows"] = True
+    if row.get("muted"):
+        item["brief_only"] = True
     if body_chars:
         item["raw_text"] = _safe(row.get("raw_text"), body_chars)
     quotes = [_safe(quote, 240) for quote in (row.get("quotes") or [])[:4]]
@@ -174,7 +192,7 @@ def build_brief_story_prompts(
         if follow_up else ""
     )
     user = (
-        f"Write one compact brief for the {uk_date} 20:00 UK Evening Digest, topic '{topic}'. "
+        f"Write one compact brief for the {uk_date} {issue_time('evening')} Evening Digest, topic '{topic}'. "
         f"{_READABLE_ZH_STYLE} "
         "Condense ONLY the provided entries into a brief of at most 5 sentences "
         "(<=5 句, 5 sentences): use only concrete facts, numbers and dates that literally "

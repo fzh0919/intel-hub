@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import calendar
 import logging
 import random
 import re
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-import feedparser
 import httpx
 from youtube_transcript_api import (
     AgeRestricted,
@@ -28,9 +26,8 @@ from youtube_transcript_api import (
     YouTubeTranscriptApi,
 )
 
-from src.common.schemas import TOPIC_FALLBACK, VALID_TOPICS, CollectedItem, TopicType
+from src.common.schemas import CollectedItem
 from src.common.text_norm import truncate_head_mid_tail
-from src.common.time_utils import now_utc_ms, parse_datetime_to_ms
 from src.common.url_norm import hash_canonical_url
 from src.config import SourceConfig
 from src.collectors.base import (
@@ -38,8 +35,12 @@ from src.collectors.base import (
     CollectorRateLimitError,
     FetchError,
     MAX_COLLECTED_CHARS,
+    entry_published_ms,
+    topic_or_default,
 )
-from src.collectors.url_fetcher import build_safe_http_client, safe_get_with_redirects
+from src.collectors.feed_cache import FeedCache
+from src.collectors.rss import fetch_feed_entries
+from src.collectors.url_fetcher import build_safe_http_client
 
 logger = logging.getLogger(__name__)
 
@@ -48,10 +49,6 @@ DEFER_WINDOW_MS = 2 * 3_600_000
 MAX_PERMANENT_SKIP_CACHE = 500
 _NOISE_CUE_RE = re.compile(r"\[(?:music|applause|laughter|cheering)\]", re.IGNORECASE)
 _WS_RE = re.compile(r"\s+")
-
-
-def _topic_or_default(topic: str) -> TopicType:
-    return topic if topic in VALID_TOPICS else TOPIC_FALLBACK  # type: ignore[return-value]
 
 
 def _extract_video_id(entry: Any) -> str | None:
@@ -69,21 +66,6 @@ def _extract_video_id(entry: Any) -> str | None:
     if len(parts) >= 2 and parts[0] in {"shorts", "live", "embed", "v"} and len(parts[1]) == 11:
         return parts[1]
     return None
-
-
-def _entry_published_ms(entry: Any, fallback_ms: int) -> tuple[int, bool]:
-    for key in ("published_parsed", "updated_parsed"):
-        struct_val = entry.get(key)
-        if struct_val is not None:
-            try:
-                return int(calendar.timegm(struct_val) * 1000), False
-            except (TypeError, ValueError, OverflowError) as exc:
-                logger.debug("Invalid YouTube feed timestamp %s: %s", key, exc)
-    for key in ("published", "updated"):
-        parsed = parse_datetime_to_ms(entry.get(key))
-        if parsed is not None:
-            return parsed, False
-    return fallback_ms, True
 
 
 def _format_mm_ss(seconds: float) -> str:
@@ -139,15 +121,16 @@ class YouTubeCollector(BaseCollector):
         max_videos_per_tick: int = 3,
         caption_timeout_sec: float = 15.0,
         jitter_range: tuple[float, float] = (2.0, 5.0),
+        feed_cache: FeedCache | None = None,
     ) -> None:
         self._owns_client = client is None
         self._client = client or build_safe_http_client()
         self._transcript_api_factory = transcript_api_factory
-        self._exists_fn = exists_fn
+        self.exists_fn = exists_fn
         self._max_videos_per_tick = max_videos_per_tick
         self._caption_timeout_sec = caption_timeout_sec
         self._jitter_range = jitter_range
-        self._etag_cache: dict[str, tuple[str | None, str | None]] = {}
+        self._feeds = feed_cache or FeedCache()
         self._permanent_skip_ids: OrderedDict[str, None] = OrderedDict()
 
     def _remember_skip(self, video_id: str) -> None:
@@ -156,34 +139,13 @@ class YouTubeCollector(BaseCollector):
         while len(self._permanent_skip_ids) > MAX_PERMANENT_SKIP_CACHE:
             self._permanent_skip_ids.popitem(last=False)
 
-    async def _fetch_feed_entries(self, source: SourceConfig) -> list[Any]:
-        feed_url = source.url or (
-            f"https://www.youtube.com/feeds/videos.xml?channel_id={source.channel_id}"
-            if source.channel_id and source.channel_id != "UC..."
-            else ""
-        )
-        if not feed_url:
-            raise FetchError(f"YouTube source '{source.source_id}' missing valid channel_id/url", permanent=True)
-
-        req_headers: dict[str, str] = {}
-        etag, lm = self._etag_cache.get(source.source_id, (None, None))
-        if etag:
-            req_headers["If-None-Match"] = etag
-        if lm:
-            req_headers["If-Modified-Since"] = lm
-
-        _, status, _, body, resp_headers = await safe_get_with_redirects(
-            self._client, feed_url, headers=req_headers or None
-        )
-        new_etag = resp_headers.get("etag") or etag
-        new_lm = resp_headers.get("last-modified") or lm
-        if new_etag or new_lm:
-            self._etag_cache[source.source_id] = (new_etag, new_lm)
-        if status == 304:
-            return []
-
-        parsed = await asyncio.to_thread(feedparser.parse, body)
-        return list(parsed.get("entries") or [])[: source.limit]
+    @staticmethod
+    def _feed_url(source: SourceConfig) -> str:
+        if source.url:
+            return source.url
+        if source.channel_id and source.channel_id != "UC...":
+            return f"https://www.youtube.com/feeds/videos.xml?channel_id={source.channel_id}"
+        raise FetchError(f"YouTube source '{source.source_id}' missing valid channel_id/url", permanent=True)
 
     async def _fetch_transcript(self, video_id: str) -> Any:
         api = self._transcript_api_factory()
@@ -218,7 +180,7 @@ class YouTubeCollector(BaseCollector):
             url=video_url,
             title=title[:300],
             author=author,
-            topic_hint=_topic_or_default(source.topic_hint),
+            topic_hint=topic_or_default(source.topic_hint),
             published_at_ms=pub_ms,
             published_at_estimated=pub_est,
             raw_text=text,
@@ -233,7 +195,7 @@ class YouTubeCollector(BaseCollector):
     ) -> tuple[CollectedItem | None, bool]:
         """Return (item, deferred) where deferred flags a fresh captionless retry candidate."""
         video_url = f"https://www.youtube.com/watch?v={video_id}"
-        pub_ms, pub_est = _entry_published_ms(entry, ts_ms)
+        pub_ms, pub_est = entry_published_ms(entry, ts_ms)
         title = str(entry.get("title") or video_id).strip()[:300]
         author = str(entry.get("author") or "").strip()[:120] or None
 
@@ -266,47 +228,55 @@ class YouTubeCollector(BaseCollector):
             url=video_url,
             title=title,
             author=author,
-            topic_hint=_topic_or_default(source.topic_hint),
+            topic_hint=topic_or_default(source.topic_hint),
             published_at_ms=pub_ms,
             published_at_estimated=pub_est,
             raw_text=cleaned,
         ), False
 
-    async def collect(
-        self,
-        source: SourceConfig,
-        *,
-        now_ms: int | None = None,
-    ) -> list[CollectedItem]:
-        ts_ms = now_ms if now_ms is not None else now_utc_ms()
-        entries = await self._fetch_feed_entries(source)
-        items: list[CollectedItem] = []
-        fetched_count = 0
-        deferred_or_truncated = False
+    async def _is_known(self, video_id: str) -> bool:
+        if video_id in self._permanent_skip_ids:
+            return True
+        url_hash = hash_canonical_url(f"https://www.youtube.com/watch?v={video_id}")
+        return bool(self.exists_fn is not None and url_hash and await self.exists_fn(url_hash))
 
-        for entry in entries:
-            if fetched_count >= self._max_videos_per_tick:
-                deferred_or_truncated = True
-                break
+    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncGenerator[CollectedItem]:
+        feed_url = self._feed_url(source)
+        attempts = 0
+        succeeded = False
+        look_again = False
+        last_error: FetchError | None = None
+
+        for entry in await fetch_feed_entries(self._client, self._feeds, source, feed_url):
             video_id = _extract_video_id(entry)
-            if not video_id or video_id in self._permanent_skip_ids:
+            if not video_id or await self._is_known(video_id):
                 continue
-
-            url_hash = hash_canonical_url(f"https://www.youtube.com/watch?v={video_id}")
-            if self._exists_fn is not None and url_hash and await self._exists_fn(url_hash):
-                continue
-
-            if fetched_count > 0 and self._jitter_range[1] > 0:
+            if attempts >= self._max_videos_per_tick:
+                look_again = True
+                break
+            if attempts > 0 and self._jitter_range[1] > 0:
                 await asyncio.sleep(random.uniform(*self._jitter_range))
-            fetched_count += 1
-
-            item, deferred = await self._collect_single_video(source, entry, video_id, ts_ms)
-            deferred_or_truncated = deferred_or_truncated or deferred
+            attempts += 1
+            try:
+                item, deferred = await self._collect_single_video(source, entry, video_id, now_ms)
+            except CollectorRateLimitError:
+                raise
+            except FetchError as exc:
+                logger.warning("%s", exc)
+                last_error, look_again = exc, True
+                continue
+            succeeded = True
+            look_again = look_again or deferred
             if item is not None:
-                items.append(item)
-        if deferred_or_truncated:
-            self._etag_cache.pop(source.source_id, None)
-        return items
+                yield item
+
+        if look_again:
+            await self._feeds.forget(source.source_id, feed_url)
+        if last_error is not None and not succeeded:
+            raise last_error
+
+    async def commit(self, source: SourceConfig) -> None:
+        await self._feeds.commit(source.source_id)
 
     async def close(self) -> None:
         if self._owns_client:

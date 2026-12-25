@@ -1,0 +1,28 @@
+{
+  "now": "2026-12-25T12:00:00+00:00",
+  "aliases": {"英伟达": "NVDA", "nvidia": "NVDA", "美联储": "FED"},
+  "entries": [
+    {"key": "nvda-old", "at": "2026-12-10T09:00:00+00:00", "topic": "tech_ai", "score": 8, "entities": "NVDA", "title": "英伟达公布新一代数据中心芯片", "summary": "英伟达介绍新芯片的性能和供货时间。"},
+    {"key": "nvda-yesterday", "at": "2026-12-24T09:00:00+00:00", "topic": "finance", "score": 6, "entities": "NVDA", "title": "英伟达股价下跌百分之四", "summary": "投资者担心出口限制影响下一季收入。"},
+    {"key": "nvda-export", "at": "2026-12-20T09:00:00+00:00", "topic": "politics", "score": 7, "entities": "NVDA", "title": "美国收紧高端芯片出口许可", "summary": "新规要求 NVIDIA 等公司为部分型号重新申请许可。"},
+    {"key": "fed-cut", "at": "2026-12-16T19:00:00+00:00", "topic": "finance", "score": 9, "entities": "FED", "title": "美联储宣布降息二十五个基点", "summary": "主席表示后续步伐取决于通胀数据。"},
+    {"key": "fed-minutes", "at": "2026-12-23T19:00:00+00:00", "topic": "finance", "score": 6, "entities": "FED", "title": "美联储会议纪要显示分歧", "summary": "部分委员反对继续降息。"},
+    {"key": "eu-ai", "at": "2026-12-24T11:00:00+00:00", "topic": "politics", "score": 9, "entities": "EU", "title": "欧盟公布人工智能法案执行细则", "summary": "通用模型提供商须在六个月内提交文件。"},
+    {"key": "strike", "at": "2026-12-24T07:00:00+00:00", "topic": "headlines", "score": 8, "entities": "", "title": "德国港口工人开始罢工", "summary": "汉堡港集装箱装卸全部暂停。"},
+    {"key": "strike-old", "at": "2026-11-12T07:00:00+00:00", "topic": "headlines", "score": 8, "entities": "", "title": "法国铁路工人罢工结束", "summary": "双方就工资达成协议。"},
+    {"key": "gas", "at": "2026-12-15T07:00:00+00:00", "topic": "finance", "score": 7, "entities": "", "title": "欧洲天然气价格升至一年新高", "summary": "寒潮推高取暖需求，库存下降。"},
+    {"key": "model", "at": "2026-12-18T15:00:00+00:00", "topic": "tech_ai", "score": 8, "entities": "", "title": "开源大模型在编程测试中追平闭源产品", "summary": "权重以宽松许可发布，可在单卡上运行。"}
+  ],
+  "cases": [
+    {"question": "昨天英伟达怎么了", "expect": ["nvda-yesterday"], "forbid": ["nvda-old"]},
+    {"question": "nvidia 出口许可有什么变化", "expect": ["nvda-export"]},
+    {"question": "昨天有什么大事", "expect": ["eu-ai", "strike"], "forbid": ["fed-cut", "strike-old"]},
+    {"question": "12月16日美联储做了什么决定", "expect": ["fed-cut"], "forbid": ["fed-minutes"]},
+    {"question": "上周天然气", "expect": ["gas"]},
+    {"question": "上个月的罢工", "expect": ["strike-old"], "forbid": ["strike"]},
+    {"question": "罢工", "expect": ["strike", "strike-old"]},
+    {"question": "欧盟人工智能法案执行细则", "expect": ["eu-ai"]},
+    {"question": "开源模型编程能力", "expect": ["model"]},
+    {"question": "美联储内部对降息有分歧吗", "expect": ["fed-minutes"]}
+  ]
+}

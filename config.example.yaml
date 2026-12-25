@@ -1,27 +1,32 @@
 # Intel Hub example configuration. Copy to config.yaml and edit.
 #   cp config.example.yaml config.yaml
 # config.yaml is git-ignored and mounted read-only into the container.
-# The four topics are fixed: headlines, politics, finance, tech_ai.
 
 pipeline:
+  # Every hour below is local time here, and issue dates follow it. Any IANA name works.
+  time_zone: "Europe/London"
   triage_min_score: 7
   digest_min_score: 6
   morning_brief_enabled: true
-  morning_brief_hour_uk: 7
-  morning_brief_minute_uk: 15
+  morning_brief_hour: 7
+  morning_brief_minute: 15
   morning_window_hours: 16
   morning_max_total_stories: 16
-  daily_digest_hour_uk: 20
-  daily_digest_minute_uk: 0
-  weekly_review_weekday_uk: 6  # Sunday (0=Mon .. 6=Sun)
-  weekly_review_hour_uk: 21
-  weekly_review_minute_uk: 30
-  prune_hour_uk: 2
-  prune_minute_uk: 15
+  daily_digest_hour: 20
+  daily_digest_minute: 0
+  weekly_review_weekday: 6  # Sunday (0=Mon .. 6=Sun)
+  weekly_review_hour: 21
+  weekly_review_minute: 30
+  prune_hour: 2
+  prune_minute: 15
   collection_interval_minutes: 60
   collection_sweep_interval_minutes: 5
-  max_sources_per_sweep: 3
+  max_sources_per_sweep: 0  # 0 = every due source; hosts are fetched in parallel
   worker_poll_seconds: 15
+  # Items scored per model request; 1 scores every item on its own.
+  triage_request_size: 8
+  # Group reports of the same event: off, shadow (group and show, briefings unchanged) or on.
+  event_merging: shadow
   worker_peak_poll_seconds: 180
   worker_peak_extract_batch: 2
   worker_peak_triage_batch: 4
@@ -36,7 +41,7 @@ pipeline:
   # (none | minimal | low | medium | high | max). Leave commented out if unsure.
   # worker_reasoning_effort: "low"
   # synthesis_reasoning_effort: "high"
-  qa_web_mode: "always"  # always | auto | off (needs TAVILY_API_KEYS)
+  qa_web_mode: "auto"  # always | auto | off (needs TAVILY_API_KEYS)
   morning_tavily_budget: 6
   evening_tavily_budget: 44
   evening_stories_per_topic_min: 0
@@ -58,6 +63,15 @@ pipeline:
   html_evening_images_enabled: true
   html_evening_max_photos: 6
   prompt_version: "v3"
+
+# Briefing sections, 1 to 8. Leave this out to keep the four built-in ones. "headlines" must stay:
+# it collects what fits nowhere else. Example with a fifth section:
+#   topics:
+#     - {key: headlines, label_zh: "全球头条", label_en: "Global Headlines", scope: "world headlines"}
+#     - {key: politics, label_zh: "政治", label_en: "Politics", scope: "US-UK-EU-China politics"}
+#     - {key: finance, label_zh: "金融与宏观", label_en: "Finance & Macro", scope: "markets and macro"}
+#     - {key: tech_ai, label_zh: "AI 与互联网", label_en: "AI & Tech", scope: "AI and internet companies"}
+#     - {key: energy, label_zh: "能源", label_en: "Energy", scope: "oil, gas, power and climate policy", max_stories: 2}
 
 # Starter set of mainstream feeds, three per topic. Replace with your own.
 sources:

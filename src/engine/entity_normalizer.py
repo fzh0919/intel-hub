@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import re
-
-from src.common.schemas import TOPIC_FALLBACK, EntityExtraction, NormalizedEntity
+from src.common.entity_ids import canonical_entity_id
+from src.common.schemas import EntityExtraction, NormalizedEntity
+from src.common.topics import TOPIC_FALLBACK
 from src.config import AliasEntry
 
 _AMBIGUOUS_TICKER_WORDS = frozenset({
@@ -17,28 +17,6 @@ _AMBIGUOUS_TICKER_WORDS = frozenset({
     "shell",
     "visa",
 })
-_LON_PREFIX_RE = re.compile(r"^(?:LON|LSE)\s*:\s*([A-Za-z0-9.-]+)$", re.IGNORECASE)
-_NON_ID_CHARS_RE = re.compile(r"[^A-Z0-9._-]+")
-
-
-def normalize_ticker(raw: str) -> str:
-    """Normalize '$NVDA' / 'LON:BARC' into Yahoo-style ticker canonical IDs."""
-    cleaned = raw.strip().lstrip("$")
-    lon_match = _LON_PREFIX_RE.match(cleaned)
-    if lon_match:
-        sym = lon_match.group(1).upper()
-        return sym if sym.endswith(".L") else f"{sym}.L"
-    return cleaned.upper()
-
-
-_normalize_ticker = normalize_ticker
-
-
-def _normalize_generic_id(raw: str) -> str:
-    cleaned = raw.strip()
-    ascii_upper = _NON_ID_CHARS_RE.sub("_", cleaned.upper()).strip("_")
-    return ascii_upper if ascii_upper else cleaned
-
 
 class EntityNormalizer:
     """Maps LLM entity candidates to canonical IDs using O(1) config.yaml aliases."""
@@ -55,8 +33,8 @@ class EntityNormalizer:
             return ""
         alias_hit = self.alias_lookup.get(cleaned.lower())
         if alias_hit is not None:
-            return alias_hit.canonical_id.upper()
-        return _normalize_ticker(cleaned)
+            return canonical_entity_id(alias_hit.canonical_id)
+        return canonical_entity_id(cleaned)
 
     def normalize(
         self,
@@ -94,17 +72,13 @@ class EntityNormalizer:
         if alias_entry is not None and not self._is_ambiguous_block(cand, alias_entry, topic):
             return NormalizedEntity(
                 entity_type=alias_entry.entity_type,
-                canonical_id=alias_entry.canonical_id,
+                canonical_id=canonical_entity_id(alias_entry.canonical_id),
                 display_name=alias_entry.display_name,
                 sentiment=cand.sentiment,
                 confidence=cand.confidence,
             )
 
-        raw_id = (cand.canonical_hint or raw_name).strip()
-        if cand.entity_type == "TICKER":
-            canonical_id = _normalize_ticker(raw_id)
-        else:
-            canonical_id = _normalize_generic_id(raw_id)
+        canonical_id = canonical_entity_id(cand.canonical_hint or "") or canonical_entity_id(raw_name)
         if not canonical_id:
             return None
         return NormalizedEntity(

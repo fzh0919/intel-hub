@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import timedelta
 from typing import Any
 from urllib.parse import quote_plus
 
 import httpx
 
-from src.collectors.base import BaseCollector, CollectorRateLimitError, FetchError
+from src.collectors.base import BaseCollector, CollectorRateLimitError, FetchError, topic_or_default
 from src.collectors.url_fetcher import build_safe_http_client, safe_get_with_redirects
-from src.common.schemas import VALID_TOPICS, CollectedItem, TopicType
-from src.common.time_utils import ms_to_utc_dt, now_utc_ms, parse_datetime_to_ms
+from src.common.schemas import CollectedItem
+from src.common.time_utils import ms_to_utc_dt, parse_datetime_to_ms
 from src.common.url_norm import hash_canonical_url
 from src.config import SourceConfig
 from src.version import USER_AGENT
@@ -22,10 +22,6 @@ from src.version import USER_AGENT
 logger = logging.getLogger(__name__)
 
 MAX_README_CHARS = 8_000
-
-
-def _topic_or_default(topic: str) -> TopicType:
-    return topic if topic in VALID_TOPICS else "tech_ai"  # type: ignore[return-value]
 
 
 class GitHubRisingCollector(BaseCollector):
@@ -41,7 +37,7 @@ class GitHubRisingCollector(BaseCollector):
     ) -> None:
         self._owns_client = client is None
         self._client = client or build_safe_http_client()
-        self._exists_fn = exists_fn
+        self.exists_fn = exists_fn
         self._github_token = github_token.strip()
         self._user_agent = user_agent
 
@@ -106,15 +102,14 @@ class GitHubRisingCollector(BaseCollector):
             url=html_url,
             title=f"{full_name} ({stars}★) — {desc[:120]}" if desc else f"{full_name} ({stars}★)",
             author=str((repo.get("owner") or {}).get("login") or "").strip()[:120] or None,
-            topic_hint=_topic_or_default(source.topic_hint),
+            topic_hint=topic_or_default(source.topic_hint, "tech_ai"),
             published_at_ms=created_ms if created_ms is not None else ts_ms,
             published_at_estimated=created_ms is None,
             raw_text=raw_text,
         )
 
-    async def collect(self, source: SourceConfig, *, now_ms: int | None = None) -> list[CollectedItem]:
-        ts_ms = now_ms if now_ms is not None else now_utc_ms()
-        query = quote_plus(self._build_query(source, ts_ms))
+    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncGenerator[CollectedItem]:
+        query = quote_plus(self._build_query(source, now_ms))
         url = f"https://api.github.com/search/repositories?q={query}&sort=stars&order=desc&per_page={source.limit}"
         _, _, _, body, _ = await safe_get_with_redirects(
             self._client,
@@ -127,20 +122,18 @@ class GitHubRisingCollector(BaseCollector):
         except ValueError as exc:
             raise FetchError(f"Invalid GitHub search JSON: {exc}") from exc
 
-        items: list[CollectedItem] = []
         for repo in (payload.get("items") or [])[: source.limit]:
             full_name = str(repo.get("full_name") or "").strip()
             html_url = str(repo.get("html_url") or "").strip()
             if not full_name or not html_url:
                 continue
             url_hash = hash_canonical_url(html_url)
-            if self._exists_fn is not None and url_hash and await self._exists_fn(url_hash):
+            if self.exists_fn is not None and url_hash and await self.exists_fn(url_hash):
                 continue
             readme = await self._fetch_readme_excerpt(full_name)
-            item = self._build_item(source, repo, readme, ts_ms)
+            item = self._build_item(source, repo, readme, now_ms)
             if item is not None:
-                items.append(item)
-        return items
+                yield item
 
     async def close(self) -> None:
         if self._owns_client:

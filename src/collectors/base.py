@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import calendar
+import logging
 from abc import ABC, abstractmethod
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from typing import Any
 
 from src.common.schemas import CollectedItem
+from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK, TopicType
+from src.common.time_utils import now_utc_ms, parse_datetime_to_ms
 from src.config import SourceConfig
+
+logger = logging.getLogger(__name__)
 
 CIRCUIT_BREAKER_THRESHOLD = 3
 MAX_COOLDOWN_HOURS = 24
 MAX_COLLECTED_CHARS = 160_000
+MAX_CLOCK_SKEW_MS = 10 * 60_000
 
 
 class SSRFError(ValueError):
@@ -62,17 +71,54 @@ def compute_cooldown_ms(
     return now_ms + hours * 3_600_000
 
 
+def topic_or_default(topic: str, default: TopicType = TOPIC_FALLBACK) -> TopicType:
+    """Return a configured topic when it is a known one."""
+    return topic if topic in ACTIVE_TOPICS else default  # type: ignore[return-value]
+
+
+def settle_published_ms(published_ms: int | None, now_ms: int) -> tuple[int, bool]:
+    """Return (time, estimated); a missing or future time is replaced by the current one."""
+    if published_ms is None or published_ms > now_ms + MAX_CLOCK_SKEW_MS:
+        return now_ms, True
+    return published_ms, False
+
+
+def entry_published_ms(entry: Any, now_ms: int) -> tuple[int, bool]:
+    """Read the publication time of a feedparser entry."""
+    for key in ("published_parsed", "updated_parsed"):
+        struct_val = entry.get(key)
+        if struct_val is not None:
+            try:
+                return settle_published_ms(int(calendar.timegm(struct_val) * 1000), now_ms)
+            except (TypeError, ValueError, OverflowError) as exc:
+                logger.debug("Invalid feed struct_time %s: %s", key, exc)
+    for key in ("published", "updated"):
+        parsed = parse_datetime_to_ms(entry.get(key))
+        if parsed is not None:
+            return settle_published_ms(parsed, now_ms)
+    return now_ms, True
+
+
 class BaseCollector(ABC):
     """Abstract interface for L2 pure-text source collectors."""
 
+    # Tells whether a URL hash is already stored, so that known items are not fetched again.
+    exists_fn: Callable[[str], Awaitable[bool]] | None = None
+
     @abstractmethod
-    async def collect(
-        self,
-        source: SourceConfig,
-        *,
-        now_ms: int | None = None,
-    ) -> list[CollectedItem]:
-        """Collect pure-text items from the configured source."""
+    def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncGenerator[CollectedItem]:
+        """Yield items one by one, so that each can be stored before the next is fetched."""
+
+    async def commit(self, source: SourceConfig) -> None:
+        """Called once every yielded item is stored; a collector may now skip unchanged content."""
+        _ = source
+
+    async def collect(self, source: SourceConfig, *, now_ms: int | None = None) -> list[CollectedItem]:
+        """Collect everything at once, for callers that do not store items individually."""
+        ts_ms = now_ms if now_ms is not None else now_utc_ms()
+        items = [item async for item in self.iter_items(source, now_ms=ts_ms)]
+        await self.commit(source)
+        return items
 
     async def close(self) -> None:
         """Release owned HTTP clients or background resources."""

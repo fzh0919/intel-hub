@@ -7,12 +7,15 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from src.common.schemas import ACTIVE_TOPICS, TOPIC_FALLBACK
+from src.common.issue_clock import configure_clock
+from src.common.time_utils import DEFAULT_TIME_ZONE
+from src.common.topics import DEFAULT_TOPICS, TOPIC_FALLBACK, TopicConfig, check_topics, configure_topics
 from src.version import PROMPT_VERSION, USER_AGENT
 
 _PLACEHOLDER_PREFIXES = ("replace_with_", "your_", "changeme", "example_", "placeholder")
@@ -23,13 +26,40 @@ def _is_placeholder_secret(value: str) -> bool:
     return any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES)
 
 
-def _is_ip_literal(host: str) -> bool:
-    cleaned = host.strip("[]")
+_PRIVATE_NAME_SUFFIXES = (".local", ".lan", ".internal", ".home.arpa")
+
+
+def _ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
-        ipaddress.ip_address(cleaned)
-        return True
+        return ipaddress.ip_address(host.strip("[]"))
     except ValueError:
-        return False
+        return None
+
+
+def _is_private_host(host: str) -> bool:
+    """True for addresses that cannot leave the local network: private IPs, container names and local names."""
+    address = _ip_literal(host)
+    if address is not None:
+        return address.is_private and not address.is_unspecified and not address.is_link_local
+    return "." not in host or host.lower().endswith(_PRIVATE_NAME_SUFFIXES)
+
+
+def _checked_llm_url(name: str, value: str, *, allow_private_http: bool) -> str:
+    """Return a cleaned model address; plain HTTP and raw IPs pass only for a local model that was asked for."""
+    url = value.strip().rstrip("/")
+    parsed = urlsplit(url)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"{name} must not contain userinfo")
+    if not parsed.hostname:
+        raise ValueError(f"{name} must include a hostname")
+    if allow_private_http and parsed.scheme.lower() in {"http", "https"} and _is_private_host(parsed.hostname):
+        return url
+    if parsed.scheme.lower() != "https":
+        raise ValueError(
+            f"{name} must use https:// (plain http is only allowed for a private address with LLM_ALLOW_PRIVATE_HTTP=true)")
+    if _ip_literal(parsed.hostname) is not None:
+        raise ValueError(f"{name} must use a hostname, not a raw IP address")
+    return url
 
 
 class EnvSettings(BaseSettings):
@@ -46,6 +76,11 @@ class EnvSettings(BaseSettings):
     LLM_MODEL: str = Field(..., min_length=1)
     LLM_SYNTHESIS_MODEL: str = ""
     LLM_SESSION_HEADER: str = ""
+    LLM_FALLBACK_BASE_URL: str = ""
+    LLM_FALLBACK_API_KEY: str = ""
+    LLM_FALLBACK_MODEL: str = ""
+    LLM_FALLBACK_SYNTHESIS_MODEL: str = ""
+    LLM_ALLOW_PRIVATE_HTTP: bool = False
 
     LLM_MAX_RPM: int = Field(default=30, ge=1, le=600)
     LLM_DAILY_REQUEST_BUDGET: int = Field(default=5000, ge=10)
@@ -106,17 +141,15 @@ class EnvSettings(BaseSettings):
         if self.INTEL_INGEST_TOKEN == self.INTEL_READ_TOKEN:
             raise ValueError("INTEL_INGEST_TOKEN and INTEL_READ_TOKEN must be distinct")
 
-        parsed = urlsplit(self.LLM_BASE_URL.strip())
-        if parsed.scheme.lower() != "https":
-            raise ValueError("LLM_BASE_URL must use https://")
-        if parsed.username is not None or parsed.password is not None:
-            raise ValueError("LLM_BASE_URL must not contain userinfo")
-        if not parsed.hostname:
-            raise ValueError("LLM_BASE_URL must include a hostname")
-        if _is_ip_literal(parsed.hostname):
-            raise ValueError("LLM_BASE_URL must use a hostname, not a raw IP address")
-
-        self.LLM_BASE_URL = self.LLM_BASE_URL.strip().rstrip("/")
+        private = self.LLM_ALLOW_PRIVATE_HTTP
+        self.LLM_BASE_URL = _checked_llm_url("LLM_BASE_URL", self.LLM_BASE_URL, allow_private_http=private)
+        backup = (self.LLM_FALLBACK_BASE_URL.strip(), self.LLM_FALLBACK_API_KEY.strip(), self.LLM_FALLBACK_MODEL.strip())
+        if any(backup):
+            if not all(backup) or _is_placeholder_secret(backup[1]):
+                raise ValueError(
+                    "the backup endpoint needs LLM_FALLBACK_BASE_URL, LLM_FALLBACK_API_KEY and LLM_FALLBACK_MODEL together")
+            self.LLM_FALLBACK_BASE_URL = _checked_llm_url("LLM_FALLBACK_BASE_URL", backup[0], allow_private_http=private)
+            self.LLM_FALLBACK_API_KEY, self.LLM_FALLBACK_MODEL = backup[1:]
         return self
 
     def tavily_api_keys(self) -> tuple[str, ...]:
@@ -134,6 +167,7 @@ class EnvSettings(BaseSettings):
             v
             for v in (
                 self.LLM_API_KEY,
+                self.LLM_FALLBACK_API_KEY,
                 self.TELEGRAM_BOT_TOKEN,
                 self.INTEL_INGEST_TOKEN,
                 self.INTEL_READ_TOKEN,
@@ -159,6 +193,9 @@ class PeakWindowConfig(BaseModel):
 
 
 class PipelineConfig(BaseModel):
+    """Pipeline tuning. Fields ending in ``_uk`` mean local time in ``time_zone``; the name is historical."""
+
+    time_zone: str = DEFAULT_TIME_ZONE
     triage_min_score: int = Field(default=6, ge=1, le=10)
     digest_min_score: int = Field(default=6, ge=1, le=10)
     morning_brief_enabled: bool = True
@@ -192,6 +229,9 @@ class PipelineConfig(BaseModel):
     collection_interval_minutes: int = Field(default=60, ge=5, le=1440)
     collection_sweep_interval_minutes: int | None = Field(default=None, ge=1, le=1440)
     max_sources_per_sweep: int = Field(default=0, ge=0, le=100)
+    article_extractor: Literal["auto", "builtin"] = "auto"
+    triage_request_size: int = Field(default=8, ge=1, le=10)
+    event_merging: Literal["off", "shadow", "on"] = "shadow"
     worker_poll_seconds: int = Field(default=15, ge=1, le=300)
     worker_peak_poll_seconds: int = Field(default=180, ge=1, le=3600)
     worker_peak_extract_batch: int = Field(default=2, ge=1, le=20)
@@ -199,8 +239,31 @@ class PipelineConfig(BaseModel):
     llm_peak_windows_utc: list[PeakWindowConfig] = Field(default_factory=list)
     worker_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "max"] | None = None
     synthesis_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "max"] | None = None
-    qa_web_mode: Literal["always", "auto", "off"] = "always"
+    qa_web_mode: Literal["always", "auto", "off"] = "auto"
     prompt_version: str = PROMPT_VERSION
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_names_without_uk(cls, data: Any) -> Any:
+        """Let a schedule field be written without its ``_uk`` suffix, e.g. ``daily_digest_hour``."""
+        if not isinstance(data, dict):
+            return data
+        cleaned: dict[Any, Any] = {}
+        for key, value in data.items():
+            name = f"{key}_uk" if f"{key}_uk" in cls.model_fields else key
+            if name in cleaned or (name != key and name in data):
+                raise ValueError(f"set either '{key}' or '{name}', not both")
+            cleaned[name] = value
+        return cleaned
+
+    @field_validator("time_zone")
+    @classmethod
+    def _validate_time_zone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ValueError(f"unknown time zone '{value}'; use an IANA name such as Europe/Paris") from exc
+        return value
 
     @model_validator(mode="after")
     def _validate_evening_limits(self) -> PipelineConfig:
@@ -210,10 +273,6 @@ class PipelineConfig(BaseModel):
             )
         if self.evening_deep_max_total > self.evening_max_total_stories:
             raise ValueError("evening_deep_max_total must be <= evening_max_total_stories")
-        if self.evening_stories_per_topic_min * len(ACTIVE_TOPICS) > self.evening_deep_max_total:
-            raise ValueError(
-                "evening_stories_per_topic_min * len(ACTIVE_TOPICS) must be <= evening_deep_max_total"
-            )
         return self
 
 
@@ -262,6 +321,7 @@ class AliasEntry(BaseModel):
 
 class AppConfig(BaseModel):
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
+    topics: list[TopicConfig] = Field(default_factory=lambda: list(DEFAULT_TOPICS))
     sources: list[SourceConfig] = Field(default_factory=list)
     entity_aliases: dict[str, AliasEntry] = Field(default_factory=dict)
 
@@ -273,6 +333,23 @@ class AppConfig(BaseModel):
                 raise ValueError(f"duplicate source_id: '{source.source_id}'")
             seen.add(source.source_id)
         return self
+
+    @model_validator(mode="after")
+    def _validate_topics(self) -> AppConfig:
+        check_topics(self.topics)
+        if self.pipeline.evening_stories_per_topic_min * len(self.topics) > self.pipeline.evening_deep_max_total:
+            raise ValueError("evening_stories_per_topic_min * number of topics must be <= evening_deep_max_total")
+        return self
+
+    def activate(self) -> None:
+        """Apply the settings every layer reads directly: topics, time zone and briefing times."""
+        cfg = self.pipeline
+        configure_topics(self.topics)
+        configure_clock(
+            cfg.time_zone,
+            morning=(cfg.morning_brief_hour_uk, cfg.morning_brief_minute_uk),
+            evening=(cfg.daily_digest_hour_uk, cfg.daily_digest_minute_uk),
+        )
 
     def build_alias_lookup(self) -> dict[str, AliasEntry]:
         """Return lowercase alias -> AliasEntry dictionary for O(1) L3 lookup."""
@@ -300,4 +377,4 @@ def load_app_config(path: Path) -> AppConfig:
 
 def load_settings() -> EnvSettings:
     """Load EnvSettings from environment and .env."""
-    return EnvSettings()
+    return EnvSettings()  # type: ignore[call-arg]

@@ -6,12 +6,13 @@ import logging
 from collections.abc import Iterable
 from typing import Any
 
-from src.common.story_match import is_same_event, previous_issue_key
+from src.common.topics import topic_priority
+from src.common.story_match import entity_tokens, is_same_event, previous_issue_key
 
 logger = logging.getLogger(__name__)
 
-# Fallback topic priority: politics > finance > tech_ai > headlines (lower wins).
-TOPIC_PRIORITY: dict[str, int] = {"politics": 0, "finance": 1, "tech_ai": 2, "headlines": 3}
+MEMORY_DAYS = 14
+MAX_MEMORY_ROWS = 60
 
 
 def _field(item: Any, name: str, default: Any = None) -> Any:
@@ -64,15 +65,54 @@ def _memory_signature(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def load_previous_pm_memory(story_repo: Any, target_date: str) -> list[dict[str, Any]]:
-    """Load yesterday's `-pm` reported memory (never the same day's `-am`)."""
+async def load_reported_memory(
+    story_repo: Any, target_date: str, by_topic: dict[str, list[dict[str, Any]]], *, suffixes: tuple[str, ...] = ("pm",)
+) -> list[dict[str, Any]]:
+    """Load what the last two weeks of issues reported, as far as it matters for today's candidates."""
     builder = getattr(story_repo, "build_reported_memory", None) if story_repo is not None else None
     if not callable(builder):
-        logger.warning("Story repo lacks build_reported_memory; previous pm memory is empty")
+        logger.warning("Story repo lacks build_reported_memory; repetition memory is empty")
         return []
-    run_key = previous_issue_key(target_date, "pm")
-    rows = await builder([run_key])
-    return [row for row in (rows or []) if isinstance(row, dict)]
+    keys = [
+        previous_issue_key(target_date, suffix, days_back=days)
+        for days in range(1, MEMORY_DAYS + 1) for suffix in suffixes]
+    try:
+        rows = await builder(keys)
+    except Exception as exc:  # memory is best-effort; the issue must still ship
+        logger.warning("build_reported_memory failed (%s); repetition memory is empty", type(exc).__name__)
+        return []
+    return _relevant_memory([row for row in rows or [] if isinstance(row, dict)], keys[: len(suffixes)], by_topic)
+
+
+def _relevant_memory(
+    memory: list[dict[str, Any]], latest_keys: list[str], by_topic: dict[str, list[dict[str, Any]]]
+) -> list[dict[str, Any]]:
+    """Keep yesterday's stories, then the last report of each older storyline a candidate may continue."""
+    entries = [row for rows in by_topic.values() for row in rows]
+    names = entity_tokens(entity for row in entries for entity in row.get("entities") or [])
+    latest = [row for row in memory if str(row.get("ref") or "").partition(":")[0] in latest_keys]
+    known = {str(row.get("storyline_key") or "").lower() for row in latest} - {""}
+    older: list[tuple[int, dict[str, Any]]] = []
+    for row in memory:  # newest issue first
+        key = str(row.get("storyline_key") or "").lower()
+        shared = len(entity_tokens(row.get("entities")) & names)
+        if row in latest or not shared or key in known:
+            continue
+        known.update({key} - {""})
+        older.append((shared, row))
+    older.sort(key=lambda pair: -pair[0])
+    return [*latest, *(row for _, row in older[: max(0, MAX_MEMORY_ROWS - len(latest))])]
+
+
+def continue_storyline(item: Any, memory: list[dict[str, Any]], entries_by_id: dict[int, dict[str, Any]]) -> Any:
+    """Give a story the storyline key of the earlier report it continues."""
+    ref = str(_field(item, "follow_up_of", "") or "")
+    prior = next((row for row in memory if ref and row.get("ref") == ref), None)
+    if prior is None:
+        signature = _item_signature(item, entries_by_id)
+        prior = next((row for row in memory if is_same_event(signature, _memory_signature(row))), None)
+    key = str((prior or {}).get("storyline_key") or "")
+    return _with_fields(item, storyline_key=key) if key else item
 
 
 async def previous_pm_cutoff_ms(
@@ -198,7 +238,8 @@ def _rank_key(item: Any, entries_by_id: dict[int, dict[str, Any]]) -> tuple[int,
     tier_rank = 0 if str(_field(item, "tier", "deep") or "deep").lower() != "brief" else 1
     score = _item_score(item, entries_by_id)
     topic = str(_field(item, "topic", "") or "")
-    return tier_rank, -score, TOPIC_PRIORITY.get(topic, 99)
+    order = topic_priority()
+    return tier_rank, -score, order.index(topic) if topic in order else 99
 
 
 def dedupe_in_run(

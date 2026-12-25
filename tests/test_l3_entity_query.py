@@ -186,13 +186,13 @@ class TestQueryService(unittest.IsolatedAsyncioTestCase):
         assert morning is not None
         self.assertEqual(morning["uk_date"], "2026-12-07-am")
 
-    def test_resolve_canonical_ticker_forms(self) -> None:
-        self.assertEqual(self.query_service._resolve_canonical("$NVDA"), "NVDA")
-        self.assertEqual(self.query_service._resolve_canonical("nvidia"), "NVDA")
-        self.assertEqual(self.query_service._resolve_canonical("LON:BARC"), "BARC.L")
-        self.assertEqual(self.query_service._resolve_canonical(" barc.l "), "BARC.L")
-        self.assertEqual(self.query_service._resolve_canonical("$"), "$")
-        self.assertIsNone(self.query_service._resolve_canonical("   "))
+    def testentity_id_ticker_forms(self) -> None:
+        self.assertEqual(self.query_service.entity_id("$NVDA"), "NVDA")
+        self.assertEqual(self.query_service.entity_id("nvidia"), "NVDA")
+        self.assertEqual(self.query_service.entity_id("LON:BARC"), "BARC.L")
+        self.assertEqual(self.query_service.entity_id(" barc.l "), "BARC.L")
+        self.assertEqual(self.query_service.entity_id("$"), "$")
+        self.assertIsNone(self.query_service.entity_id("   "))
 
     async def test_recency_fallback_uses_expanded_terms_and_keeps_fts_on_top(self) -> None:
         now_ms = 1_796_540_000_000
@@ -202,7 +202,7 @@ class TestQueryService(unittest.IsolatedAsyncioTestCase):
                 self.search_query = ""
                 self.query_kwargs: dict[str, object] = {}
 
-            async def search_fts_or_like(self, q: str, limit: int = 30) -> list[dict]:
+            async def search_fts_or_like(self, q: str, limit: int = 30, **period: object) -> list[dict]:
                 self.search_query = q
                 return [
                     {

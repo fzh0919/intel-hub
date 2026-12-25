@@ -1,6 +1,6 @@
 [project]
 name = "intel-hub"
-version = "0.5.1"
+version = "0.9.0"
 description = "Self-hosted pure-text intelligence collector with an LLM distillation funnel and a structured archive"
 readme = "README.md"
 license = "MIT"
@@ -28,6 +28,7 @@ dependencies = [
     "pydantic>=2.7,<3.0",
     "pydantic-settings>=2.2,<3.0",
     "PyYAML>=6.0,<7.0",
+    "trafilatura>=2.0,<3.0",
     "tzdata>=2024.1",
     "youtube-transcript-api>=1.0,<2.0",
 ]
@@ -41,3 +42,28 @@ Changelog = "https://github.com/fzh0919/intel-hub/blob/main/CHANGELOG.md"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["F", "E9", "B", "ASYNC", "RUF006"]
+ignore = [
+    "ASYNC109", # explicit timeout parameters are part of our interfaces
+    "ASYNC240", # stat() calls on a local disk
+    "B905",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# These modules re-export helpers that callers import from here.
+"src/collectors/url_fetcher.py" = ["F401"]
+"src/pipeline/digest_synthesizer.py" = ["F401"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src"]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["feedparser.*", "fontTools.*"]
+ignore_missing_imports = true

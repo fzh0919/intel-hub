@@ -109,8 +109,8 @@ def bi_block(zh_html: str, en_html: str, bilingual: bool = True) -> str:
 def _render_figures(blocks: dict[str, Any], en_blocks: dict[str, Any] | None = None,
                     bilingual: bool = False) -> str:
     zh = _figures_html(blocks)
-    has_en = bool(zh and en_blocks and en_blocks.get("key_figures"))
-    return bi_block(zh, _figures_html(en_blocks) if has_en else "", bilingual)
+    en = _figures_html(en_blocks) if zh and en_blocks and en_blocks.get("key_figures") else ""
+    return bi_block(zh, en, bilingual)
 
 
 def _figures_html(blocks: dict[str, Any]) -> str:

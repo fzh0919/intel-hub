@@ -6,10 +6,12 @@ import math
 import re
 from typing import Any
 
+from src.common.date_window import DateWindow, find_date_window
 from src.common.time_utils import now_utc_ms
+from src.common.entity_ids import canonical_entity_id
 from src.config import AliasEntry
-from src.engine.entity_normalizer import normalize_ticker
 from src.storage.db.digest_repo import DigestRepo
+from src.storage.db.event_repo import EventRepo
 from src.storage.db.entity_repo import EntityRepo
 from src.storage.db.intel_repo import IntelRepo
 
@@ -20,9 +22,15 @@ _TIME_WORD_RE = re.compile(
     r"(?:今天|今日|最近|最新|近期|本周|这周|这一周|昨天|today|latest|recent|this\s+week)", re.IGNORECASE
 )
 _QUESTION_FILLER_RE = re.compile(
-    r"(?:有什么|有哪些|什么|哪些|怎么|如何|多少|是否|帮我|请|告诉我|一下|关于|新闻|消息|资讯|热点|头条|内容|动态)"
+    r"(?:有什么|有哪些|什么|哪些|怎么|如何|多少|是否|帮我|请|告诉我|一下|关于|发生|大事|要闻|重点|重要|事情|事件|新闻|消息|资讯|热点|头条|内容|动态)"
     r"|[的了吗呢我你]"
 )
+# A question that names only a period is answered from this many of its entries.
+_PERIOD_POOL = 200
+_LOOSE_POOL = 30
+_ANY_ID = 2**62
+_MAX_PER_EVENT = 2
+_MIN_SHARED_WORDS = 0.35
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]{2,}")
 
@@ -37,26 +45,27 @@ class QueryService:
         digest_repo: DigestRepo,
         alias_lookup: dict[str, AliasEntry] | None = None,
         story_repo: Any | None = None,
+        event_repo: EventRepo | None = None,
     ) -> None:
         self.intel_repo = intel_repo
         self.entity_repo = entity_repo
         self.digest_repo = digest_repo
         self.story_repo = story_repo
+        self.event_repo = event_repo
         self._alias_lookup: dict[str, AliasEntry] = {
             k.strip().lower(): v for k, v in (alias_lookup or {}).items() if k.strip()
         }
 
-    def _resolve_canonical(self, raw_id: str | None) -> str | None:
+    def entity_id(self, raw_id: str | None) -> str | None:
+        """Return the stored id of a typed entity name, following configured aliases."""
         if raw_id is None:
             return None
         cleaned = raw_id.strip()
         if not cleaned:
             return None
-        ticker_id = normalize_ticker(cleaned)
-        if not ticker_id:
-            return cleaned.upper()
-        alias_hit = self._alias_lookup.get(cleaned.lower()) or self._alias_lookup.get(ticker_id.lower())
-        return alias_hit.canonical_id.upper() if alias_hit else ticker_id
+        entity_id = canonical_entity_id(cleaned)
+        alias_hit = self._alias_lookup.get(cleaned.lower()) or self._alias_lookup.get(entity_id.lower())
+        return canonical_entity_id(alias_hit.canonical_id) if alias_hit else entity_id or cleaned
 
     async def search_intel(
         self,
@@ -72,7 +81,7 @@ class QueryService:
         offset: int = 0,
     ) -> tuple[int, list[dict[str, Any]]]:
         """Search distilled intel entries with alias-aware entity filtering."""
-        resolved_entity = self._resolve_canonical(canonical_id)
+        resolved_entity = self.entity_id(canonical_id)
         return await self.intel_repo.query_intel(
             topic=topic,
             canonical_id=resolved_entity,
@@ -85,6 +94,14 @@ class QueryService:
             offset=offset,
         )
 
+    async def list_entries(
+        self, *, canonical_id: str | None = None, before_id: int | None = None, **filters: Any
+    ) -> list[dict[str, Any]]:
+        """List entries in the order they were added, newest first."""
+        _, rows = await self.intel_repo.query_intel(
+            canonical_id=self.entity_id(canonical_id), before_id=before_id or _ANY_ID, **filters)
+        return rows
+
     async def get_entity_timeline(
         self,
         canonical_id: str,
@@ -95,7 +112,7 @@ class QueryService:
         now_ms: int | None = None,
     ) -> dict[str, Any] | None:
         """Fetch chronological entity timeline, resolving known aliases first."""
-        resolved = self._resolve_canonical(canonical_id)
+        resolved = self.entity_id(canonical_id)
         if not resolved:
             return None
         return await self.entity_repo.get_entity_timeline(
@@ -170,13 +187,16 @@ class QueryService:
         *,
         terms: list[str],
         top_k: int,
-        window_hours: int,
-        ref_ms: int,
+        since_ms: int,
+        until_ms: int | None = None,
     ) -> set[int]:
-        """Append recency-window rows that match expanded content terms; return their ids."""
-        since_ms = ref_ms - window_hours * 3_600_000
-        fetch_limit = max(50, top_k * 6) if terms else top_k
-        _, recent = await self.intel_repo.query_intel(since_ms=since_ms, min_score=5, limit=fetch_limit)
+        """Append rows of the period that match expanded content terms; return their ids."""
+        fetch_limit = max(50, top_k * 6) if terms else _PERIOD_POOL
+        _, recent = await self.intel_repo.query_intel(
+            since_ms=since_ms, until_ms=until_ms, min_score=5, limit=fetch_limit
+        )
+        if not terms:
+            recent = sorted(recent, key=lambda item: int(item["importance_score"]), reverse=True)
         seen_ids = {int(c["id"]) for c in candidates}
         fallback_ids: set[int] = set()
         for item in recent:
@@ -191,6 +211,53 @@ class QueryService:
             seen_ids.add(int(item["id"]))
         return fallback_ids
 
+    async def _search_period(
+        self, window: DateWindow, topic: str, *, top_k: int
+    ) -> tuple[list[dict[str, Any]], set[int]]:
+        """Find entries published within a period; a question without a topic gets the most important ones."""
+        expanded = self._expand_aliases_in_query(topic)
+        terms = self._content_terms(expanded)
+        hits: list[dict[str, Any]] = []
+        if terms:
+            hits = await self.intel_repo.search_fts_or_like(
+                expanded, limit=max(30, top_k * 3), since_ms=window.start_ms, until_ms=window.end_ms
+            )
+        fallback_ids: set[int] = set()
+        if len(hits) < 3:
+            fallback_ids = await self._append_recency_fallback(
+                hits, terms=terms, top_k=top_k, since_ms=window.start_ms, until_ms=window.end_ms - 1
+            )
+        return hits, fallback_ids
+
+    async def _search_similar(self, query: str, *, limit: int) -> list[dict[str, Any]]:
+        """Search by shared words when no phrase of the question occurs in the archive."""
+        terms = self._content_terms(query)
+        if len(terms) < 3:
+            return []
+        needed = max(2, math.ceil(len(terms) * _MIN_SHARED_WORDS))
+        return await self.intel_repo.search_overlap(terms[:24], min_matches=needed, limit=limit)
+
+    async def _find_candidates(
+        self, query: str, *, top_k: int, ref_ms: int
+    ) -> tuple[list[dict[str, Any]], set[int]]:
+        window, topic = find_date_window(query, ref_ms)
+        if window is not None:
+            hits, fallback_ids = await self._search_period(window, topic, top_k=top_k)
+            if hits:
+                return hits, fallback_ids
+        expanded_q = self._expand_aliases_in_query(query)
+        candidates = await self.intel_repo.search_fts_or_like(expanded_q, limit=max(30, top_k * 3))
+        if not candidates:
+            candidates = await self._search_similar(expanded_q, limit=top_k)
+        window_hours = self._recency_window_hours(query)
+        if window_hours is None or len(candidates) >= 3:
+            return candidates, set()
+        fallback_ids = await self._append_recency_fallback(
+            candidates, terms=self._content_terms(expanded_q), top_k=top_k,
+            since_ms=ref_ms - window_hours * 3_600_000,
+        )
+        return candidates, fallback_ids
+
     async def retrieve_for_ask(
         self,
         query: str,
@@ -198,19 +265,9 @@ class QueryService:
         *,
         now_ms: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Retrieve FTS5+LIKE candidates with alias expansion & recency fallback, then re-rank."""
+        """Retrieve candidates (within the asked period when one is named), then re-rank."""
         ref_ms = now_ms if now_ms is not None else now_utc_ms()
-        expanded_q = self._expand_aliases_in_query(query)
-        candidates = await self.intel_repo.search_fts_or_like(expanded_q, limit=max(30, top_k * 3))
-
-        window_hours = self._recency_window_hours(query)
-        terms = self._content_terms(expanded_q)
-        fallback_ids: set[int] = set()
-        if window_hours is not None and len(candidates) < 3 and hasattr(self.intel_repo, "query_intel"):
-            fallback_ids = await self._append_recency_fallback(
-                candidates, terms=terms, top_k=top_k, window_hours=window_hours, ref_ms=ref_ms
-            )
-
+        candidates, fallback_ids = await self._find_candidates(query, top_k=top_k, ref_ms=ref_ms)
         if not candidates:
             return []
 
@@ -241,7 +298,64 @@ class QueryService:
             scored.append((rank_score, int(item["published_at_ms"]), item_copy))
 
         scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
-        return [row[2] for row in scored[:top_k]]
+        return (await self._limit_per_event([row[2] for row in scored]))[:top_k]
+
+    async def _limit_per_event(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep the best few reports of each event, so that one story cannot crowd out the rest."""
+        if self.event_repo is None:
+            return rows
+        siblings = await self.event_repo.siblings([int(row["id"]) for row in rows])
+        kept: list[dict[str, Any]] = []
+        per_event: dict[int, int] = {}
+        for row in rows:
+            entry_id = int(row["id"])
+            event = int(siblings[entry_id][0]["id"]) if entry_id in siblings else entry_id
+            per_event[event] = per_event.get(event, 0) + 1
+            if per_event[event] <= _MAX_PER_EVENT:
+                kept.append(row)
+        return kept
+
+    async def find_entries(
+        self, keywords: str, *, topic: str | None = None, since_ms: int | None = None,
+        until_ms: int | None = None, limit: int = 6, offset: int = 0,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Page through entries that match every keyword, or else through those that match any."""
+        total, rows = await self.intel_repo.query_intel(
+            q=keywords, topic=topic, since_ms=since_ms, until_ms=until_ms, limit=limit, offset=offset)
+        if total or not keywords:
+            return total, rows
+        loose = await self.intel_repo.search_fts_or_like(
+            self._expand_aliases_in_query(keywords), limit=_LOOSE_POOL, since_ms=since_ms,
+            until_ms=until_ms + 1 if until_ms is not None else None)
+        matching = [row for row in loose if topic is None or row["topic"] == topic]
+        return len(matching), matching[offset : offset + limit]
+
+    async def list_latest_stories(self) -> list[dict[str, Any]]:
+        """Return the items of the latest day with a briefing, newest issue first."""
+        return await self.story_repo.list_latest_day() if self.story_repo is not None else []
+
+    async def list_issue_stories(self, run_key: str) -> list[dict[str, Any]]:
+        """Return the items of one issue."""
+        return await self.story_repo.list_stories_for_run(run_key) if self.story_repo is not None else []
+
+    async def list_storyline(self, story_code: str, *, uk_date: str | None = None) -> list[dict[str, Any]]:
+        """Return the reports of the storyline a briefing item belongs to, oldest first."""
+        story = await self.story_repo.get_story_by_code(story_code, uk_date=uk_date) if self.story_repo else None
+        return await self.story_repo.list_storyline(story) if self.story_repo and story else []
+
+    async def list_reports(self, intel_id: int) -> list[dict[str, Any]]:
+        """Return every entry about the same event, oldest first."""
+        if self.event_repo is None:
+            return []
+        return (await self.event_repo.siblings([intel_id])).get(intel_id, [])
+
+    async def split_report(self, intel_id: int) -> bool:
+        """Separate an entry from an event it was merged into by mistake."""
+        return self.event_repo is not None and await self.event_repo.split(intel_id) is not None
+
+    async def merge_stats(self, since_ms: int) -> dict[str, int]:
+        """Count recent entries, the events they form and the reprints among them."""
+        return await self.event_repo.merge_stats(since_ms) if self.event_repo is not None else {}
 
     async def get_entry_for_deep_ask(self, intel_id: int) -> dict[str, Any] | None:
         """Load one intel entry with its full raw_text/comments for /ask #<id>."""

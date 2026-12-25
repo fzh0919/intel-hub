@@ -14,10 +14,6 @@ from typing import Any
 
 from src.pipeline.html_blocks import _as_int, _esc, _link, bi_block, source_label_from_url
 
-TOPIC_LABELS_EN: dict[str, str] = {
-    "headlines": "Global Headlines", "politics": "US·UK·EU·China Politics",
-    "finance": "Finance & Macro", "tech_ai": "AI & Tech",
-}
 LANG_ICON_SVG = (
     '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">'
     '<circle cx="8" cy="8" r="6.5"/><ellipse cx="8" cy="8" rx="3" ry="6.5"/>'
@@ -156,6 +152,9 @@ def zh_only(inner_html: str, tag: str = "span") -> str:
     return f'<{tag} class="lang-zh">{inner_html}</{tag}>' if inner_html else ""
 
 
+_EN_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s")
+
+
 class Loc:
     """Per-issue language context: translations keyed by story code (``E1`` / ``M1``)."""
 
@@ -213,6 +212,15 @@ class Loc:
         zh_html = f'<p class="deck">{_esc(zh)}</p>'
         en = self.visual(ask).get("deck")
         return bi_block(zh_html, f'<p class="deck">{_esc(en)}</p>' if en else "", self.bilingual)
+
+    def first(self, ask: str, key: str, zh: str) -> str:
+        """The opening sentence of a text; English readers get the opening of its translation."""
+        en = _EN_SENTENCE_END_RE.split(str((self.tr.get(ask) or {}).get(key) or "").strip(), maxsplit=1)[0]
+        return bi_span(zh, en) if zh and en else zh_only(_esc(zh)) if self.bilingual else _esc(zh)
+
+    def lead(self, ask: str, key: str, zh: str) -> str:
+        """The part of a story that stays visible while its text is folded."""
+        return f'<p class="story-lead">{self.first(ask, key, zh)}</p>' if zh else ""
 
     def fallback_note(self, ask: str) -> str:
         return _FALLBACK_NOTE if self.failed(ask) else ""

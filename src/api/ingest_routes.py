@@ -58,26 +58,28 @@ async def _read_raw_json_object(request: web.Request, max_bytes: int) -> dict[st
     return parsed
 
 
-def register_ingest_routes(
-    router: web.UrlDispatcher,
-    dedup_service: DedupService,
-    rate_guard: IngestRateGuard,
-) -> None:
-    """Register POST /api/v1/ingest and POST /api/v1/ingest/batch handlers."""
+class IngestRoutes:
+    """The write endpoints."""
 
-    async def handle_ingest(request: web.Request) -> web.Response:
-        rate_guard.check_or_raise()
+    def __init__(self, dedup_service: DedupService, rate_guard: IngestRateGuard) -> None:
+        self._dedup = dedup_service
+        self._rate_guard = rate_guard
+
+    async def ingest(self, request: web.Request) -> web.Response:
+        """Store one text."""
+        self._rate_guard.check_or_raise()
         item = await parse_json_body(request, IngestItemRequest, max_bytes=_SINGLE_MAX_BYTES)
         try:
-            status, raw_id, matched_by = await dedup_service.ingest_if_new(item)
+            status, raw_id, matched_by = await self._dedup.ingest_if_new(item)
         except ValueError as exc:
             raise ApiError(400, "INVALID_PAYLOAD", str(exc)) from exc
         if status == "created":
             return web.json_response(_build_created_payload(raw_id, item), status=202)
         return web.json_response(_build_duplicate_payload(raw_id, matched_by), status=200)
 
-    async def handle_ingest_batch(request: web.Request) -> web.Response:
-        rate_guard.check_or_raise()
+    async def batch(self, request: web.Request) -> web.Response:
+        """Store up to 50 texts; each gets its own result."""
+        self._rate_guard.check_or_raise()
         payload = await _read_raw_json_object(request, _BATCH_MAX_BYTES)
         items = payload.get("items")
         if not isinstance(items, list) or not items:
@@ -90,7 +92,7 @@ def register_ingest_routes(
         for idx, raw_item in enumerate(items):
             try:
                 item = IngestItemRequest.model_validate(raw_item)
-                status, raw_id, matched_by = await dedup_service.ingest_if_new(item)
+                status, raw_id, matched_by = await self._dedup.ingest_if_new(item)
             except (ValidationError, ValueError) as exc:
                 msg = str(exc).splitlines()[0][:200]
                 results.append({"index": idx, "status": "error", "error": msg})
@@ -102,6 +104,3 @@ def register_ingest_routes(
                 results.append({"index": idx, **_build_duplicate_payload(raw_id, matched_by)})
 
         return web.json_response({"results": results}, status=202 if any_created else 200)
-
-    router.add_post("/api/v1/ingest", handle_ingest)
-    router.add_post("/api/v1/ingest/batch", handle_ingest_batch)

@@ -3,6 +3,8 @@
 > **Scope**: Wire contract for sibling services on the same Docker network (read) and for edge pushers on a private LAN/VPN address (write), e.g. a phone or script that pushes plain text from sources Intel Hub cannot collect itself.
 > **Network rule**: NEVER expose `:8100` to the public internet. Telegram long polling is the only public-facing channel. See [ADR 0004](./adr/0004-outbound-only-public-surface.md) and [`docker-compose.override.example.yml`](../docker-compose.override.example.yml).
 
+> **Machine-readable**: [`openapi.json`](./openapi.json) lists every field, parameter and response. It is generated from the code; CI fails if it is out of date.
+
 ---
 
 ## 1. Base URLs & Authentication
@@ -49,7 +51,7 @@ Submit a single pure-text item into `raw_items` (0-token canonical dedup + async
 | `url` | Cond | Required if `external_id` is absent; canonicalized before hashing |
 | `title` | No | Max `300` chars; omitted -> first line of `text` (max 120 chars) |
 | `author` | No | Max `120` chars |
-| `topic_hint` | No | One of `headlines`, `politics`, `finance`, `tech_ai`; any other value is rejected with `400` |
+| `topic_hint` | No | One of the configured topics (by default `headlines`, `politics`, `finance`, `tech_ai`); any other value is rejected with `400` |
 | `published_at_ms` | No | UTC ms; omitted -> defaults to `ingested_at_ms` with `published_at_estimated=true` |
 | `text` | Yes | Plain text, `50` to `200,000` chars (at least 50 non-whitespace); oversized text -> `413`. Request body max 2 MiB |
 
@@ -87,7 +89,7 @@ Both ingest routes share a local safeguard of 120 requests per 60 seconds; beyon
 Query distilled `intel_entries` with structured filters and optional FTS5 keyword search.
 
 **Query Parameters**:
-- `topic` (opt): Filter by topic bucket (`headlines`, `politics`, `finance`, `tech_ai`)
+- `topic` (opt): Filter by a configured topic
 - `entity` (opt): Filter by normalized `canonical_id` (case-insensitive, e.g., `NVDA`, `BARC.L`, `FED`)
 - `entity_type` (opt): `TICKER | COMPANY | MACRO | TECH | TOPIC`
 - `q` (opt): Keyword search via `intel_fts`
@@ -165,7 +167,39 @@ Returns the chronological sentiment and claim history of one normalized entity, 
 
 Returns the most recent completed `digest_runs` record. `?uk_date=YYYY-MM-DD` resolves that day's latest edition (`-pm` then `-am`); exact run keys `YYYY-MM-DD-am` / `YYYY-MM-DD-pm` are also accepted.
 
-### 3.4 `GET /api/v1/health`
+```json
+{
+  "uk_date": "2026-12-07-pm",
+  "issue_date": "2026-12-07",
+  "edition": "pm",
+  "status": "SENT",
+  "window_start_ms": 1796590800000,
+  "window_end_ms": 1796673600000,
+  "item_count": 18,
+  "digest_markdown": "# …",
+  "created_at_ms": 1796673700000,
+  "telegram_sent_at_ms": 1796673790000
+}
+```
+
+`uk_date` is the run key and keeps its historical name; new clients should read `issue_date` and `edition`.
+
+### 3.4 The archive, page by page
+
+| Endpoint | Returns | Parameters |
+| :--- | :--- | :--- |
+| `GET /entries` | Entries in the order they were added, newest first. Use this to copy or follow the archive. | Filters of `/intel` except `offset`; `cursor` |
+| `GET /digests` | Briefings, newest first | `edition` (`am`, `pm`), `since_date`, `cursor` |
+| `GET /digests/{issue_key}` | One briefing with all stories, their evidence and sources, e.g. `2026-12-07-pm` | |
+| `GET /stories` | Stories across briefings | `topic`, `storyline`, `since_date`, `cursor` |
+| `GET /events`, `GET /events/{event_id}` | Reports grouped by event; one event with every report | `topic`, `since_ms`, `cursor` |
+| `GET /weekly`, `GET /weekly/{week_key}` | Weekly reviews; one review, e.g. `2026-W50`. `review` is `null` for reviews older than 0.9.0. | `cursor` |
+| `GET /sources/health` | Last success and failures in a row of every source | |
+| `GET /usage` | Model calls and tokens per day, stage and model | `days` (default `30`, max `400`) |
+
+Lists take `limit` (default `20`, max `100`) and return `{"items": [...], "next_cursor": ...}`. Pass `next_cursor` as `cursor` to get the next page; `null` means there is none. Items added while you page do not shift later pages.
+
+### 3.5 `GET /api/v1/health`
 
 Unauthenticated minimal liveness/readiness check for Docker `healthcheck` and internal monitoring. Returns `200` with `"status": "ok"`, or `503` with `"status": "degraded"` when the database check fails:
 ```json
@@ -194,7 +228,7 @@ All `4xx`/`5xx` responses follow one consistent structure:
 
 | HTTP Status | `error.code` | When |
 | :---: | :--- | :--- |
-| `400` | `INVALID_PAYLOAD` | Schema validation error or missing `url` + `external_id` |
+| `400` | `INVALID_PAYLOAD` | Schema validation error, invalid parameter or missing `url` + `external_id` |
 | `401` | `UNAUTHORIZED` | Missing or invalid Bearer token |
 | `403` | `FORBIDDEN_SCOPE` | Read token used on write route (or vice versa) |
 | `404` | `NOT_FOUND` | Unknown entity/digest date |

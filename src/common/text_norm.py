@@ -13,6 +13,8 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _MUTABLE_HEADER_RE = re.compile(r"^\[POST\s*\|[^\]]*\]\s*", re.IGNORECASE | re.MULTILINE)
 _UNTRUSTED_TAG_RE = re.compile(r"</?\s*untrusted_content\b[^>]*>", re.IGNORECASE)
 
+_FIRST_SENTENCE_RE = re.compile(r".*?[。！？!?](?=\D|$)")
+
 _ANTIBOT_MARKERS = (
     "just a moment...",
     "enable javascript and cookies to continue",
@@ -91,3 +93,14 @@ def truncate_head_mid_tail(text: str, max_chars: int = 100_000) -> str:
         f"{text[mid_start : mid_start + mid_len].strip()}\n\n[...TRUNCATED...]\n\n"
         f"{text[-tail_len:].lstrip()}"
     )
+
+
+def first_sentence(text: str, limit: int = 90) -> str:
+    """Return the opening sentence of a text, cut at a comma when it is long."""
+    line = text.strip().split("\n", 1)[0].strip()
+    match = _FIRST_SENTENCE_RE.match(line)
+    sentence = match[0] if match else line
+    if len(sentence) <= limit:
+        return sentence
+    cut = max(sentence.rfind(mark, 0, limit) for mark in "，,；")
+    return f"{sentence[: cut if cut > limit // 3 else limit - 1]}…"

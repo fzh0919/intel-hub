@@ -360,10 +360,9 @@ class SynthesisModelAndReasoningTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("reasoning_effort", payloads[1])
             self.assertEqual(limiter.cooldowns, [])
             self.assertEqual(limiter.acquires, 1)
-            self.assertTrue(client._disable_reasoning_effort)
-            self.assertEqual(len(repo.usage_logs), 1)
-            self.assertTrue(repo.usage_logs[0]["success"])
-            self.assertIsNone(repo.usage_logs[0]["error_code"])
+            self.assertIn("reasoning_effort", client._router.current().compat._dropped[settings.LLM_MODEL])
+            self.assertEqual([row["error_code"] for row in repo.usage_logs], ["PARAM_REJECTED", None])
+            self.assertTrue(repo.usage_logs[1]["success"])
 
             await client.complete_json(
                 stage="digest", system_prompt="sys", user_prompt="usr",

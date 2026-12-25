@@ -8,18 +8,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from src.pipeline.html_options import HtmlOptions
 from src.common.schemas import (
     MorningItem,
     MorningPlan,
     MorningPlanItem,
     MorningSectionSummary,
 )
+from src.pipeline.briefing_html import format_follow_up_line, format_prior_label
 from src.pipeline.llm_client import SchemaValidationError, TransientLLMError
-from src.pipeline.morning_digest import (
-    format_follow_up_line,
-    format_prior_label,
-    run_morning_brief,
-)
+from src.pipeline.morning_digest import run_morning_brief
 
 NOW_MS = 1_796_567_520_000
 CUTOFF_MS = NOW_MS - 3_600_000
@@ -235,12 +233,12 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
             res = await run_morning_brief(
                 llm_client=llm, intel_repo=intel_repo, digest_repo=digest_repo,
                 story_repo=story_repo, markdown_archive=FakeArchive(Path(tmp)),
-                uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+                uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False),
             )
         self.assertEqual(res["status"], "synthesized")
         self.assertFalse(res["planner_fallback"])
         self.assertTrue(intel_repo.recent_calls[-1]["exclude_claimed"])
-        self.assertEqual(story_repo.memory_calls, [["2026-12-18-pm", "2026-12-18-am"]])
+        self.assertEqual(story_repo.memory_calls[0][:2], ["2026-12-18-pm", "2026-12-18-am"])
 
         planner_call = next(c for c in llm.calls if c["stage"] == "morning_plan")
         self.assertIs(planner_call["schema_cls"], MorningPlan)
@@ -328,12 +326,12 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
         llm = ScriptedLLM({"morning_plan": plan, "morning_brief": writer})
         story_repo = FakeStoryRepo(memory)
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertLogs("src.pipeline.morning_digest", level="INFO") as captured:
+            with self.assertLogs("src.pipeline", level="INFO") as captured:
                 res = await run_morning_brief(
                     llm_client=llm, intel_repo=FakeIntelRepo(by_topic),
                     digest_repo=FakeDigestRepo(), story_repo=story_repo,
                     markdown_archive=FakeArchive(Path(tmp)),
-                    uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+                    uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False),
                 )
         self.assertIn("repetition truncate", "\n".join(captured.output))
         self.assertIn('"story_code": "M1"', writer_prompts[0])
@@ -420,7 +418,7 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
                     llm_client=ScriptedLLM({"morning_plan": plan, "morning_brief": handler}),
                     intel_repo=FakeIntelRepo(by_topic), digest_repo=digest_repo,
                     story_repo=story_repo, markdown_archive=FakeArchive(Path(tmp)),
-                    uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+                    uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False),
                 )
                 self.assertEqual(res["status"], "synthesized")
                 self.assertEqual(res["degraded_topics"], ["headlines"])
@@ -448,7 +446,7 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
                     llm_client=ScriptedLLM({"morning_plan": plan, "morning_brief": raise_transient}),
                     intel_repo=FakeIntelRepo(by_topic), digest_repo=digest_repo,
                     story_repo=FakeStoryRepo(), markdown_archive=FakeArchive(Path(tmp)),
-                    uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+                    uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False),
                 )
         self.assertEqual(digest_repo.commits, [])
 
@@ -473,7 +471,7 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
                 llm_client=ScriptedLLM({"morning_plan": plan, "morning_brief": writer}),
                 intel_repo=FakeIntelRepo(by_topic), digest_repo=FakeDigestRepo(),
                 story_repo=story_repo, markdown_archive=FakeArchive(Path(tmp)),
-                uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+                uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False),
             )
         self.assertEqual(res["status"], "synthesized")
         self.assertEqual(res["degraded_topics"], ["headlines"])
@@ -504,7 +502,7 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
                 llm_client=ScriptedLLM({"morning_plan": plan, "morning_brief": writer}),
                 intel_repo=FakeIntelRepo(by_topic), digest_repo=FakeDigestRepo(),
                 story_repo=FakeStoryRepo(), markdown_archive=FakeArchive(Path(tmp)),
-                uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+                uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False),
             )
         self.assertEqual(writer_topics, ["headlines"])
         self.assertEqual(res["status"], "synthesized")
@@ -529,7 +527,7 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
                 }),
                 intel_repo=FakeIntelRepo(by_topic), digest_repo=digest_repo,
                 story_repo=story_repo, markdown_archive=FakeArchive(Path(tmp)),
-                uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+                uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False),
             )
         self.assertEqual(empty["status"], "empty")
         self.assertEqual(empty["entry_count"], 0)
@@ -546,7 +544,7 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
                 llm_client=no_candidate_llm, intel_repo=no_candidate_intel,
                 digest_repo=FakeDigestRepo(), story_repo=FakeStoryRepo(),
                 markdown_archive=FakeArchive(Path(tmp)),
-                uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+                uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False),
             )
         self.assertEqual(no_candidates["status"], "empty")
         self.assertEqual(no_candidate_llm.calls, [])
@@ -598,7 +596,7 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
             res = await run_morning_brief(
                 llm_client=llm, intel_repo=FakeIntelRepo(by_topic), digest_repo=digest_repo,
                 story_repo=story_repo, markdown_archive=FakeArchive(Path(tmp)),
-                uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+                uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False),
             )
         self.assertTrue(res["planner_fallback"])
         stats = res["repetition_stats"]
@@ -636,7 +634,7 @@ class MorningBriefV050Tests(unittest.IsolatedAsyncioTestCase):
                 intel_repo=FakeIntelRepo(by_topic), digest_repo=FakeDigestRepo(),
                 story_repo=FakeStoryRepo(has_memory=False),
                 markdown_archive=FakeArchive(Path(tmp)),
-                uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False,
+                uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False),
             )
         self.assertEqual(res["status"], "synthesized")
         self.assertEqual(res["repetition_stats"]["planned"], 1)

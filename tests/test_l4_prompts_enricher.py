@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import unittest
 from typing import Any
 
 import httpx
 
 from src.common.schemas import EveningStoryPlanItem
+from src.pipeline.weekly_prompts import build_weekly_prompts
 from src.pipeline.briefing_prompts import (
     build_evening_selection_prompts,
     build_morning_plan_prompts,
     build_morning_topic_prompts,
     build_story_deep_ask_prompts,
     build_story_dossier_prompts,
-    build_weekly_trajectory_prompts,
 )
 from src.pipeline.hn_enricher import search_hn_story_comments
 from src.pipeline.prompts import build_repair_prompts, build_triage_prompts
@@ -161,27 +160,16 @@ class BriefingPromptTests(unittest.TestCase):
         self.assertIn("据 X 称", user)
         self.assertIn("no invented facts or URLs", user)
 
-    def test_weekly_trajectory_wraps_untrusted_and_threads_stories(self) -> None:
-        system, user = build_weekly_trajectory_prompts(
+    def test_weekly_review_wraps_untrusted_and_asks_for_the_four_parts(self) -> None:
+        system, user = build_weekly_prompts(
             week_key="2026-W49",
-            stories=[
-                {
-                    "uk_date": "2026-12-07",
-                    "story_code": "E1",
-                    "topic": "finance",
-                    "headline": f"weekly {_INJECTION}",
-                    "storyline_key": "fed-cut",
-                    "facts_text": f"facts {_INJECTION}",
-                    "perspectives_text": f"views {_INJECTION}",
-                }
-            ],
-            top_entries=[_entry(9, "finance")],
-        )
+            stories={"S1": {
+                "run_key": "2026-12-07-pm", "story_code": "E1", "topic": "finance", "headline": f"weekly {_INJECTION}",
+                "storyline_key": "fed-cut", "facts_text": f"facts {_INJECTION}", "perspectives_text": f"views {_INJECTION}"}},
+            entries={"N1": _entry(9, "finance")}, statements={"P1": f"said {_INJECTION}"})
         self._assert_isolated(system, user)
-        self.assertIn("trajectories", user)
-        self.assertIn("narrative_shifts", user)
-        self.assertIn("summary_markdown", user)
-        self.assertIn("12000", user)
+        for part in ("changed:", "threads:", "checks:", "outlook:"):
+            self.assertIn(part, user)
 
     def test_story_deep_ask_wraps_untrusted_and_grounds_citations(self) -> None:
         system, user = build_story_deep_ask_prompts(

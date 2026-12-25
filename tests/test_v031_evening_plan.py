@@ -8,12 +8,11 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from src.common.schemas import ACTIVE_TOPICS, EveningStoryPlanItem
-from src.config import PipelineConfig
+from src.common.schemas import EveningStoryPlanItem
+from src.common.topics import ACTIVE_TOPICS
+from src.config import AppConfig, PipelineConfig
 from src.pipeline.evening_briefs import normalize_plan
-from src.pipeline.morning_digest import _truncate_sentence  # noqa: F401  (re-export guard)
-from src.pipeline.digest_synthesizer import _safe_progress  # noqa: F401
-from src.pipeline.story_repetition import filter_repeats, load_previous_pm_memory
+from src.pipeline.story_repetition import filter_repeats, load_reported_memory
 
 
 def _entry(entry_id: int, topic: str, score: int = 8) -> dict[str, Any]:
@@ -202,9 +201,9 @@ class TestEveningPlan(unittest.TestCase):
 class TestEveningConfigGuard(unittest.TestCase):
     def test_r3_min_times_topics_over_deep_cap_rejected(self) -> None:
         with self.assertRaises(ValidationError):
-            PipelineConfig(evening_stories_per_topic_min=3, evening_deep_max_total=10)
+            AppConfig(pipeline=PipelineConfig(evening_stories_per_topic_min=3, evening_deep_max_total=10))
         # boundary: min * 4 == cap is accepted
-        PipelineConfig(evening_stories_per_topic_min=2, evening_deep_max_total=10)
+        AppConfig(pipeline=PipelineConfig(evening_stories_per_topic_min=2, evening_deep_max_total=10))
 
 
 CUTOFF_MS = 1_765_267_200_000
@@ -248,15 +247,16 @@ class _FakeMemoryRepo:
 
 
 class TestPreviousPmMemory(unittest.IsolatedAsyncioTestCase):
-    async def test_loads_only_previous_pm_key(self) -> None:
+    async def test_loads_only_evening_keys(self) -> None:
         repo = _FakeMemoryRepo([{"ref": "2026-12-08-pm:E1", "created_at_ms": CUTOFF_MS}])
-        rows = await load_previous_pm_memory(repo, "2026-12-09")
-        self.assertEqual(repo.calls, [["2026-12-08-pm"]])
+        rows = await load_reported_memory(repo, "2026-12-09", {})
+        self.assertEqual(repo.calls[0][0], "2026-12-08-pm")
+        self.assertTrue(all(key.endswith("-pm") for key in repo.calls[0]))
         self.assertEqual(rows[0]["ref"], "2026-12-08-pm:E1")
 
     async def test_missing_builder_returns_empty_with_warning(self) -> None:
         with self.assertLogs("src.pipeline.story_repetition", level="WARNING"):
-            self.assertEqual(await load_previous_pm_memory(object(), "2026-12-09"), [])
+            self.assertEqual(await load_reported_memory(object(), "2026-12-09", {}), [])
 
 
 if __name__ == "__main__":

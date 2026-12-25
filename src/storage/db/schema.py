@@ -1,4 +1,4 @@
-"""Idempotent 9-table SQLite WAL + FTS5 schema and safe column migrations (L1)."""
+"""Idempotent SQLite WAL + FTS5 schema and safe column migrations (L1)."""
 
 from __future__ import annotations
 
@@ -168,6 +168,10 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         archive_path TEXT NOT NULL,
         telegram_sent_at_ms INTEGER,
         telegram_chunks_json TEXT,
+        review_json TEXT,
+        html_archive_path TEXT,
+        sent_chunks INTEGER NOT NULL DEFAULT 0,
+        telegram_doc_sent INTEGER NOT NULL DEFAULT 0,
         created_at_ms INTEGER NOT NULL
     );
     """,
@@ -242,6 +246,84 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     CREATE INDEX IF NOT EXISTS idx_llm_usage_uk_date
     ON llm_usage_logs(uk_date, stage);
     """,
+    """
+    CREATE TABLE IF NOT EXISTS llm_usage_daily (
+        uk_date TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        model_name TEXT NOT NULL,
+        calls INTEGER NOT NULL,
+        failures INTEGER NOT NULL,
+        prompt_tokens INTEGER NOT NULL,
+        cached_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        PRIMARY KEY (uk_date, stage, model_name)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS app_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS http_validators (
+        source_id TEXT PRIMARY KEY,
+        url TEXT NOT NULL,
+        etag TEXT,
+        last_modified TEXT,
+        updated_at_ms INTEGER NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        first_seen_ms INTEGER NOT NULL,
+        last_seen_ms INTEGER NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS event_entries (
+        intel_entry_id INTEGER PRIMARY KEY REFERENCES intel_entries(id) ON DELETE CASCADE,
+        event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE
+    );
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_event_entries_event ON event_entries(event_id);
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS text_fingerprints (
+        raw_item_id INTEGER PRIMARY KEY REFERENCES raw_items(id) ON DELETE CASCADE,
+        simhash INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS preferences (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL CHECK (kind IN ('follow', 'mute')),
+        target_type TEXT NOT NULL CHECK (target_type IN ('term', 'topic', 'source')),
+        target TEXT NOT NULL,
+        label TEXT NOT NULL,
+        until_ms INTEGER,
+        created_at_ms INTEGER NOT NULL,
+        UNIQUE (target_type, target)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS story_votes (
+        run_key TEXT NOT NULL,
+        story_code TEXT NOT NULL,
+        vote INTEGER NOT NULL CHECK (vote IN (-1, 1)),
+        topic TEXT NOT NULL,
+        entities_json TEXT NOT NULL,
+        sources_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (run_key, story_code)
+    );
+    """,
 )
 
 _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -256,6 +338,7 @@ _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "intel_entries": (
         ("entities_text", "TEXT NOT NULL DEFAULT ''"),
         ("story_cluster_key", "TEXT"),
+        ("reprint_of", "INTEGER"),
     ),
     "digest_runs": (
         ("status", "TEXT NOT NULL DEFAULT 'SYNTHESIZED'"),
@@ -266,6 +349,10 @@ _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "weekly_reviews": (
         ("telegram_chunks_json", "TEXT"),
+        ("review_json", "TEXT"),
+        ("html_archive_path", "TEXT"),
+        ("sent_chunks", "INTEGER NOT NULL DEFAULT 0"),
+        ("telegram_doc_sent", "INTEGER NOT NULL DEFAULT 0"),
     ),
     "digest_stories": (
         ("fact_query", "TEXT"),
@@ -281,7 +368,7 @@ _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
 
 
 def apply_schema(conn: sqlite3.Connection) -> None:
-    """Create all 8 tables, indexes, FTS5 virtual table, and sync triggers idempotently."""
+    """Create all tables, indexes, FTS5 virtual table, and sync triggers idempotently."""
     for stmt in _DDL_STATEMENTS:
         conn.execute(stmt)
     ensure_intel_unique_index(conn)

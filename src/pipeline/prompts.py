@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import secrets
+from collections.abc import Sequence
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS, MapChunkResult
-from src.common.text_norm import scrub_untrusted_tags, wrap_untrusted
-from src.common.time_utils import ms_to_iso_uk, ms_to_iso_utc, now_utc_ms
+from src.common.date_window import find_date_window
+from src.common.schemas import MapChunkResult
+from src.common.topics import hub_scope, topic_guide, topics_enum
+from src.common.text_norm import sample_triage_text, scrub_untrusted_tags, wrap_untrusted
+from src.common.time_utils import ms_to_iso_uk, ms_to_iso_utc, time_zone_name, now_utc_ms
 
 
 _READABLE_ZH_STYLE = (
@@ -26,7 +29,6 @@ _READABLE_ZH_STYLE = (
     "Always leave a space between Chinese characters/punctuation and bare domain names (e.g. `： example.com`)."
 )
 
-_TOPICS_ENUM = "|".join(ACTIVE_TOPICS)
 
 _SCORING_RUBRIC = (
     "Scoring rubric (importance_score, 1-10):\n"
@@ -62,7 +64,7 @@ def _system_guard(
     if include_time:
         ts_ms = now_ms if now_ms is not None else now_utc_ms()
         time_line = (
-            f"Current reference time: {ms_to_iso_uk(ts_ms)} (Europe/London) | "
+            f"Current reference time: {ms_to_iso_uk(ts_ms)} ({time_zone_name()}) | "
             f"{ms_to_iso_utc(ts_ms)}. Use this as 'today/now' when judging recency and relative dates.\n"
         )
     return (
@@ -75,6 +77,30 @@ def _system_guard(
     )
 
 
+def _triage_item(
+    title: str, author: str | None, topic_hint: str, sampled_text: str,
+    published_at_ms: int | None, published_at_estimated: bool,
+) -> str:
+    pub_line = ""
+    if published_at_ms is not None:
+        est_flag = " (estimated_date)" if published_at_estimated else ""
+        pub_line = f"published_local: {ms_to_iso_uk(published_at_ms)}{est_flag}\n"
+    return (
+        f"title: {scrub_untrusted_tags(title)}\n"
+        f"author: {scrub_untrusted_tags(author or 'unknown')}\n"
+        f"topic_hint: {topic_hint}\n"
+        f"{pub_line}\n"
+        f"{sampled_text}"
+    )
+
+
+def _triage_task() -> str:
+    return (
+        f"Score signal-to-noise value for a personal {hub_scope()} intelligence hub. {topic_guide()}"
+        "Drop clickbait, spam, shallow fluff (keep=false, score<=5). "
+    )
+
+
 def build_triage_prompts(
     *,
     title: str,
@@ -83,35 +109,47 @@ def build_triage_prompts(
     sampled_text: str,
     published_at_ms: int | None = None,
     published_at_estimated: bool = False,
-    valid_topics: tuple[str, ...] = ACTIVE_TOPICS,
     now_ms: int | None = None,
 ) -> tuple[str, str]:
     """Build Stage 1 triage system and user prompts."""
     nonce = secrets.token_hex(6)
-    pub_line = ""
-    if published_at_ms is not None:
-        est_flag = " (estimated_date)" if published_at_estimated else ""
-        pub_line = f"published_uk: {ms_to_iso_uk(published_at_ms)}{est_flag}\n"
-    safe_meta = (
-        f"title: {scrub_untrusted_tags(title)}\n"
-        f"author: {scrub_untrusted_tags(author or 'unknown')}\n"
-        f"topic_hint: {topic_hint}\n"
-        f"{pub_line}\n"
-        f"{sampled_text}"
-    )
-    wrapped, _ = wrap_untrusted(safe_meta, nonce=nonce)
-    topics_str = "|".join(valid_topics)
+    wrapped, _ = wrap_untrusted(
+        _triage_item(title, author, topic_hint, sampled_text, published_at_ms, published_at_estimated), nonce=nonce)
     schema = (
         '{"keep": bool, "importance_score": int(1-10), '
-        f'"topic": "{topics_str}", "reason": str(<=300 chars)}}'
+        f'"topic": "{topics_enum()}", "reason": str(<=300 chars)}}'
+    )
+    system = _system_guard(nonce, schema, now_ms=now_ms)
+    return system, f"{_triage_task()}{_SCORING_RUBRIC}\nAnalyze:\n{wrapped}"
+
+
+def build_triage_batch_prompts(
+    rows: Sequence[dict[str, Any]], *, default_topic: str, now_ms: int | None = None
+) -> tuple[str, str]:
+    """Build one triage request for several unrelated items."""
+    nonce = secrets.token_hex(6)
+    items = [
+        {
+            "item": number,
+            "content": _triage_item(
+                str(row.get("title") or "Untitled"), row.get("author"), str(row.get("topic_hint") or default_topic),
+                scrub_untrusted_tags(sample_triage_text(str(row.get("raw_text") or ""), max_chars=4000)),
+                int(row["published_at_ms"]) if row.get("published_at_ms") is not None else None,
+                bool(row.get("published_at_estimated", False))),
+        }
+        for number, row in enumerate(rows, start=1)
+    ]
+    wrapped, _ = wrap_untrusted(json.dumps(items, ensure_ascii=False), nonce=nonce)
+    schema = (
+        '{"items": [{"item": int, "keep": bool, "importance_score": int(1-10), '
+        f'"topic": "{topics_enum()}", "reason": str(<=200 chars)}}]}}'
     )
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
-        "Score signal-to-noise value for a personal headlines / US-UK-EU-China politics / "
-        "finance / AI-internet intelligence hub. "
-        "Drop clickbait, spam, shallow fluff (keep=false, score<=5). "
-        f"{_SCORING_RUBRIC}\n"
-        f"Analyze:\n{wrapped}"
+        f"{_triage_task()}{_SCORING_RUBRIC}\n"
+        f"Below are {len(rows)} unrelated items. Judge each one strictly on its own, by the same absolute scale as if "
+        "it were the only one; do not rank them against each other. Return exactly one result per item number.\n"
+        f"{wrapped}"
     )
     return system, user
 
@@ -135,12 +173,12 @@ def build_extract_prompts(
         f"title: {scrub_untrusted_tags(title)}\n"
         f"author: {scrub_untrusted_tags(author or 'unknown')}\n"
         f"topic_hint: {topic_hint}\n"
-        f"published_uk: {pub_uk}{est_flag}\n\n"
+        f"published_local: {pub_uk}{est_flag}\n\n"
         f"{text}"
     )
     wrapped, _ = wrap_untrusted(payload, nonce=nonce)
     schema = (
-        f'{{"topic": "{_TOPICS_ENUM}", "importance_score": int(1-10), '
+        f'{{"topic": "{topics_enum()}", "importance_score": int(1-10), '
         '"stance": "BULLISH|BEARISH|NEUTRAL|MIXED|INFO", "title_zh": str(<=180), '
         '"summary_zh": str(<=3500), "key_claims": [str](<=10), '
         '"entities": [{"entity_type": "TICKER|COMPANY|MACRO|TECH|TOPIC", "name": str, '
@@ -150,8 +188,7 @@ def build_extract_prompts(
     system = _system_guard(nonce, schema, now_ms=now_ms)
     anchor = _score_anchor(triage_score)
     user = (
-        f"Extract structured intelligence for a personal headlines / US-UK-EU-China politics / "
-        f"finance / AI-internet hub. {_READABLE_ZH_STYLE} "
+        f"Extract structured intelligence for a personal {hub_scope()} hub. {topic_guide()}{_READABLE_ZH_STYLE} "
         "Include concrete numbers, dates, and rebuttals if present.\n"
         f"{_SCORING_RUBRIC}\n"
         + (f"{anchor}\n" if anchor else "")
@@ -202,13 +239,13 @@ def build_reduce_prompts(
     payload = (
         f"title: {scrub_untrusted_tags(title)}\n"
         f"topic_hint: {topic_hint}\n"
-        f"published_uk: {ms_to_iso_uk(published_at_ms)}\n"
+        f"published_local: {ms_to_iso_uk(published_at_ms)}\n"
         f"source_truncated: {truncated}\n"
         f"chunk_outputs: {serialized}"
     )
     wrapped, _ = wrap_untrusted(payload, nonce=nonce)
     schema = (
-        f'{{"topic": "{_TOPICS_ENUM}", "importance_score": int(1-10), '
+        f'{{"topic": "{topics_enum()}", "importance_score": int(1-10), '
         '"stance": "BULLISH|BEARISH|NEUTRAL|MIXED|INFO", "title_zh": str(<=180), '
         '"summary_zh": str(<=3500), "key_claims": [str](<=10), '
         '"entities": [{"entity_type": "TICKER|COMPANY|MACRO|TECH|TOPIC", "name": str, '
@@ -222,93 +259,6 @@ def build_reduce_prompts(
         f"{_SCORING_RUBRIC}\n"
         + (f"{anchor}\n" if anchor else "")
         + f"{wrapped}"
-    )
-    return system, user
-
-
-def build_digest_prompts(
-    *,
-    topic: str,
-    uk_date: str,
-    entries: list[dict[str, Any]],
-    now_ms: int | None = None,
-) -> tuple[str, str]:
-    """Build Stage 3 per-topic cross-source synthesis prompts."""
-    nonce = secrets.token_hex(6)
-    compact = []
-    for row in entries:
-        compact.append(
-            {
-                "id": row["id"],
-                "title_zh": scrub_untrusted_tags(str(row.get("title_zh", ""))),
-                "summary_zh": scrub_untrusted_tags(str(row.get("summary_zh", ""))[:1200]),
-                "key_claims": [scrub_untrusted_tags(str(c)) for c in (row.get("key_claims") or [])[:5]],
-                "stance": row.get("stance", "INFO"),
-                "score": row.get("importance_score", 6),
-                "source_type": row.get("source_type", ""),
-                "published_uk": ms_to_iso_uk(int(row["published_at_ms"])),
-                "published_at_estimated": bool(row.get("published_at_estimated", False)),
-            }
-        )
-    wrapped, _ = wrap_untrusted(json.dumps(compact, ensure_ascii=False), nonce=nonce)
-    schema = (
-        f'{{"topic": "{topic}", "stories": [{{"headline": str(<=140), '
-        '"consensus": str(<=1000), "controversy": str(<=1000), "leads": str(<=1000), '
-        '"entry_ids": [int]}}] (max 12 stories)}}'
-    )
-    system = _system_guard(nonce, schema, now_ms=now_ms)
-    user = (
-        f"Synthesize {uk_date} topic='{topic}' items into clustered stories. {_READABLE_ZH_STYLE} "
-        "Merge duplicate events across sources; highlight Consensus, Controversy (diverging views), "
-        "and Actionable Leads. Items with published_at_estimated=true are backfilled/undated—do NOT "
-        "frame them as breaking 24h consensus.\n"
-        f"{wrapped}"
-    )
-    return system, user
-
-
-def build_weekly_meta_prompts(
-    *,
-    week_key: str,
-    entries: list[dict[str, Any]],
-    daily_digests: list[dict[str, Any]],
-    now_ms: int | None = None,
-) -> tuple[str, str]:
-    """Build Stage 4 Sunday weekly meta-review prompts."""
-    nonce = secrets.token_hex(6)
-    compact_entries = [
-        {
-            "id": row["id"],
-            "topic": row.get("topic"),
-            "score": row.get("importance_score"),
-            "stance": row.get("stance"),
-            "title_zh": scrub_untrusted_tags(str(row.get("title_zh", ""))),
-            "summary_zh": scrub_untrusted_tags(str(row.get("summary_zh", ""))[:350]),
-            "source_id": row.get("source_id", ""),
-            "published_uk": ms_to_iso_uk(int(row["published_at_ms"])),
-        }
-        for row in entries[:80]
-    ]
-    compact_digests = [
-        {
-            "uk_date": d.get("uk_date"),
-            "excerpt": scrub_untrusted_tags(str(d.get("digest_markdown", ""))[:1200]),
-        }
-        for d in daily_digests[:7]
-    ]
-    payload = json.dumps({"entries": compact_entries, "daily_digests": compact_digests}, ensure_ascii=False)
-    wrapped, _ = wrap_untrusted(payload, nonce=nonce)
-    schema = (
-        '{"headline": str(<=180), "narrative_shifts": [str](<=8), '
-        '"recurring_signals": [str](<=8), "source_quality_notes": [str](<=8), '
-        '"summary_markdown": str(<=6000)}'
-    )
-    system = _system_guard(nonce, schema, now_ms=now_ms)
-    user = (
-        f"Write the {week_key} Sunday weekly review for a personal headlines / US-UK-EU-China politics / "
-        f"finance / AI-internet intelligence hub: thread multi-day narrative shifts, recurring "
-        f"high-signal signals, and source signal-to-noise notes. {_READABLE_ZH_STYLE}\n"
-        f"{wrapped}"
     )
     return system, user
 
@@ -350,6 +300,24 @@ def _pack_qa_snippets(
     return snippets, web_snippets
 
 
+THIN_EVIDENCE_SCHEMA = ', "enough_evidence": bool, "missing_zh": str(<=300)}'
+THIN_EVIDENCE_RULE = (
+    "Set enough_evidence=false when the evidence does not settle the question. answer_zh then has exactly two short "
+    "paragraphs, starting with 结论： (what can be said, or that it cannot be answered) and 依据： (what the evidence "
+    "does show, with citations), and missing_zh names what was not found. Otherwise leave missing_zh empty. "
+)
+
+
+def _period_guidance(question: str, now_ms: int | None) -> str:
+    window, _ = find_date_window(question, now_ms if now_ms is not None else now_utc_ms())
+    if window is None:
+        return ""
+    return (
+        f"The question is about {window.first_day.isoformat()} to {window.last_day.isoformat()}. "
+        "If no snippet falls in that period, say so in the first sentence before offering anything from other dates.\n"
+    )
+
+
 def build_qa_prompts(
     question: str,
     candidates: list[dict[str, Any]],
@@ -367,7 +335,7 @@ def build_qa_prompts(
     schema = (
         '{"answer_zh": str(<=6000), '
         '"citations": [{"intel_id": int, "title_zh": str, "published_at_uk": str, "url": str|null}](<=8), '
-        '"web_citations": [{"web_id": int, "title": str, "url": str, "published_date": str|null}](<=5)}'
+        '"web_citations": [{"web_id": int, "title": str, "url": str, "published_date": str|null}](<=5)' + THIN_EVIDENCE_SCHEMA
     )
     system = _system_guard(nonce, schema, now_ms=now_ms)
     web_guidance = (
@@ -384,7 +352,8 @@ def build_qa_prompts(
         f"{_READABLE_ZH_STYLE} "
         "For multi-item news summaries, separate each item with a blank line so it is comfortable to read on mobile. "
         f"{web_guidance}"
-        "Never invent facts not in the provided snippets.\n"
+        f"Never invent facts not in the provided snippets. {THIN_EVIDENCE_RULE}\n"
+        f"{_period_guidance(question, now_ms)}"
         f"Question: {scrub_untrusted_tags(question)}\n\n{wrapped}"
     )
     return system, user
@@ -415,7 +384,7 @@ def build_deep_ask_prompts(
     wrapped, _ = wrap_untrusted(json.dumps(payload, ensure_ascii=False), nonce=nonce)
     schema = (
         '{"answer_zh": str(<=11000), "citations": [{"intel_id": int, '
-        '"title_zh": str, "published_at_uk": str, "url": str|null}](<=4)}'
+        '"title_zh": str, "published_at_uk": str, "url": str|null}](<=4)' + THIN_EVIDENCE_SCHEMA
     )
     system = _system_guard(nonce, schema, now_ms=now_ms)
     focus = (

@@ -8,7 +8,7 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). Se
 
 ```bash
 uv venv --python 3.12.13
-uv pip install -r requirements.txt
+uv pip install --require-hashes -r requirements.lock
 ```
 
 To run the service locally, copy the templates and fill them in (see [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md)):
@@ -21,12 +21,20 @@ docker compose up -d --build
 
 ## Before you open a pull request
 
-All three checks must pass; CI runs the same ones on every push to `main` and every pull request:
+All checks must pass; CI runs the same ones on every push to `main` and every pull request:
 
 ```bash
 python -m compileall -q src tests
 python -m unittest discover -s tests -p "test_*.py"
 python scripts/audit_arch.py
+ruff check src tests scripts
+mypy
+```
+
+After changing `requirements.txt`, refresh the lock file:
+
+```bash
+uv pip compile requirements.txt --universal --python-version 3.12 --generate-hashes --no-header -o requirements.lock
 ```
 
 - **Follow the rules in [`AGENTS.md`](https://github.com/fzh0919/intel-hub/blob/v0.4.0/AGENTS.md)** (as published with 0.4.0). They apply to human and AI-written code alike: the layer boundaries (`L0`–`L5`), file and function size limits, no silently swallowed exceptions, and the security redlines. `scripts/audit_arch.py` enforces the mechanical ones.

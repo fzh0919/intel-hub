@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from src.common.schemas import ACTIVE_TOPICS, MorningPlan
+from src.engine.preferences import overlooked, rank_of
+from src.common.schemas import MorningPlan
+from src.common.topics import ACTIVE_TOPICS, topic_cap, topic_priority
 from src.common.story_match import is_same_event, previous_issue_key
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
 from src.pipeline.briefing_prompts import build_morning_plan_prompts
@@ -17,7 +19,6 @@ PLANNER_FAILURES = (
 )
 MAX_STORIES_PER_TOPIC = 5
 # Higher priority wins when the same event is placed in more than one topic.
-_TOPIC_PRIORITY_ORDER = ("politics", "finance", "tech_ai", "headlines")
 
 
 def _drop(run_key: str, reason: str, headline: str) -> None:
@@ -106,10 +107,11 @@ def _order_cap_and_code(
         normal = [story for story in group if not is_ordinary_follow_up(story)]
         follows = [story for story in group if is_ordinary_follow_up(story)]
         ordered = normal + follows
-        for extra in ordered[MAX_STORIES_PER_TOPIC:]:
+        cap = topic_cap(topic, MAX_STORIES_PER_TOPIC)
+        for extra in ordered[cap:]:
             _drop(run_key, "topic_cap", str(extra.get("headline_hint") or ""))
             skipped += 1
-        by_topic[topic] = ordered[:MAX_STORIES_PER_TOPIC]
+        by_topic[topic] = ordered[:cap]
     total = 0
     for topic in ACTIVE_TOPICS:
         kept: list[dict[str, Any]] = []
@@ -170,6 +172,10 @@ def _memory_signature(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _entry_story(row: dict[str, Any]) -> dict[str, Any]:
+    return {"topic": row["topic"], "entry_ids": [int(row["id"])], "headline_hint": _entry_headline(row)[:160]}
+
+
 def _previous_pm_cutoff(memory: list[dict[str, Any]], target_date: str) -> int | None:
     pm_key = previous_issue_key(target_date, "pm")
     stamps: list[int] = []
@@ -209,9 +215,9 @@ def _filter_stale_entries(
     return kept, stale_dropped
 
 
-def _row_rank(row: dict[str, Any]) -> tuple[int, int, int]:
+def _row_rank(row: dict[str, Any]) -> tuple[float, int, int]:
     return (
-        -int(row.get("importance_score") or 0),
+        -rank_of(row),
         -int(row.get("published_at_ms") or 0),
         int(row.get("id") or 0),
     )
@@ -221,7 +227,7 @@ def _merge_strict_clusters(
     by_topic: dict[str, list[dict[str, Any]]], run_key: str, merged_counter: list[int]
 ) -> list[dict[str, Any]]:
     clusters: list[dict[str, Any]] = []
-    for topic in _TOPIC_PRIORITY_ORDER:
+    for topic in topic_priority():
         for row in sorted(by_topic.get(topic) or [], key=_row_rank):
             signature = _entry_signature(row)
             headline = signature["headline"] or f"#{row.get('id')}"
@@ -306,8 +312,12 @@ async def build_morning_plan(
             stage="morning_plan", system_prompt=system, user_prompt=user,
             schema_cls=MorningPlan, max_tokens=8192,
         )
+        stories = [_as_dict(story) for story in getattr(result, "stories", []) or []]
+        if stories:
+            missed = overlooked(by_topic, [story.get("entry_ids") or [] for story in stories])
+            stories = [*(_entry_story(row) for row in missed), *stories]
         plan_by_topic, skipped = validate_plan_stories(
-            list(getattr(result, "stories", []) or []),
+            stories,
             run_key=run_key, allowed_ids=allowed_ids,
             memory_refs=memory_refs, max_total_stories=max_total_stories,
         )

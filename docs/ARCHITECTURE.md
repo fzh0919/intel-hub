@@ -9,23 +9,23 @@ Code under `src/` is split into six layers. A layer may import only from the lay
 | Layer | Paths | Role | May import |
 | :--- | :--- | :--- | :--- |
 | L0 | `config.py`, `version.py`, `redaction.py`, `common/` | Settings validation, URL and text canonicalization, shared schemas | stdlib, third-party |
-| L1 | `storage/db/`, `storage/markdown_archive.py` | SQLite repositories, Markdown and HTML archive writer | L0 |
+| L1 | `storage/db/`, `storage/backup.py`, `storage/markdown_archive.py` | SQLite repositories, migrations, backups, Markdown and HTML archive writer | L0 |
 | L2 | `collectors/` | Plain-text collectors, SSRF-safe HTTP transport, per-source circuit breaker | L0, L1 health repo |
-| L3 | `engine/` | Deduplication, rate limiter and budget, entity normalization, retrieval | L0–L1 |
+| L3 | `engine/` | Deduplication, rate limiter and budget, entity normalization, events, reader preferences, retrieval | L0–L1 |
 | L4 | `pipeline/` | LLM client, triage and extraction, briefings, weekly review, `/ask`, enrichment, HTML rendering | L0–L3 |
-| L5 | `bot/`, `api/`, `scheduler.py`, `ops_notifier.py`, `healthcheck.py`, `main.py` | Telegram bot, internal HTTP API, scheduler, alerts, wiring | L0–L4; no SQL in `bot/` or `api/`, no business logic in route handlers |
+| L5 | `bot/`, `api/`, `scheduler.py`, `briefing_service.py`, `briefing_preview.py`, `breaking_alerts.py`, `source_registry.py`, `liveness.py`, `doctor.py`, `dry_run.py`, `backup_cli.py`, `ops_notifier.py`, `healthcheck.py`, `main.py` | Telegram bot, internal HTTP API, scheduler, alerts, wiring | L0–L4; no SQL in `bot/` or `api/`, no business logic in route handlers |
 
 ## Data flow
 
-1. **Collect (0 tokens).** The scheduler runs a collection sweep; each due source is fetched, normalized to plain text and passed to deduplication. URLs from Telegram (`/add`) and `POST /api/v1/ingest` take the same path.
+1. **Collect (0 tokens).** The scheduler runs a collection sweep; due sources are fetched in parallel (six hosts at a time, one request chain per host, two minutes per source) and each item is stored as soon as it is ready. A feed's ETag is saved only after all its items are stored. URLs from Telegram (`/add`) and `POST /api/v1/ingest` take the same path.
 2. **Deduplicate (0 tokens).** An item is dropped if its canonical URL hash (tracking parameters removed, YouTube URLs reduced to the video id) or its normalized content hash already exists. New items enter `raw_items` as `PENDING`.
 3. **Triage and extract (general budget).** The worker scores each item from 1 to 10. Items below `triage_min_score` become `REJECTED`; the rest become `TRIAGED` and are then extracted into a structured entry with summary, stance and normalized entities (`EXTRACTED`). Repeated failures end in `FAILED`.
 4. **Brief (reserved budget).** Morning, evening and weekly jobs read extracted entries through a cursor, not a "last 24 hours" query (see below), and write stories, Markdown and HTML.
-5. **Serve.** `/ask` and the read API query the archive with SQLite FTS5 plus a `LIKE` fallback.
+5. **Serve.** `/ask` and the read API query the archive with SQLite FTS5 plus a `LIKE` fallback, on reader threads. Questions that name a period search only that period.
 
 ## Data model
 
-One SQLite file in WAL mode with `busy_timeout`. All writes go through a single async lock; reads use separate read-only connections. Timestamps are stored as UTC epoch milliseconds and converted to `Europe/London` only for display and schedule boundaries. Schema changes are additive only (`CREATE TABLE IF NOT EXISTS`, add missing columns); tables are never dropped.
+One SQLite file in WAL mode with `busy_timeout`. All writes go through a single async lock; reads use separate read-only connections. Timestamps are stored as UTC epoch milliseconds and converted to the configured `time_zone` only for display and schedule boundaries. Schema changes are additive only (`CREATE TABLE IF NOT EXISTS`, add missing columns); tables are never dropped. Data repairs are numbered steps in `storage/db/migrations.py`, tracked by `PRAGMA user_version` and preceded by a backup.
 
 | Table | Holds |
 | :--- | :--- |
@@ -35,11 +35,30 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 | `item_entities` | Normalized entities (`TICKER`, `COMPANY`, `MACRO`, `TECH`, `TOPIC`) per entry, with sentiment. |
 | `digest_runs` | One row per briefing run key (`YYYY-MM-DD-am` / `-pm`), for idempotency and resend. |
 | `digest_stories` | Stories (`M1…`, `E1…`) with facts, perspectives, community text, web sources, tier (`deep` / `brief`), and follow-up metadata (`follow_up_of`, `major_turn`). |
-| `weekly_reviews` | Weekly storyline reviews. |
+| `weekly_reviews` | Weekly reviews with their structured content, so that the next one can check their outlook. |
+| `preferences`, `story_votes` | What the reader follows and mutes, and their ratings. |
 | `source_health` | Per-source last success, consecutive failures and cooldown (circuit breaker). |
+| `http_validators` | ETag and Last-Modified per feed. |
+| `app_state` | Small persistent values, such as the last handled Telegram update. |
 | `llm_usage_logs` | Per-call requests and tokens by stage, used for the daily budget and `/quota`. |
 
-**Cursor briefings and repetition control.** The evening digest picks from entries whose `digest_id` is still unassigned (bounded by `evening_candidate_max_age_hours`) and claims the ones it uses, so a late or re-run digest neither skips nor repeats items. The morning brief reads only unclaimed entries without claiming them, plans across all topics with memory of the previous day's issues, and reports only new overnight developments; same-event stories within an issue are deduplicated by a strict matcher in `common/story_match.py` ([ADR 0006](./adr/0006-story-identity-and-repetition.md)). A run key that already exists in `digest_runs` is not synthesized again. See [ADR 0003](./adr/0003-raw-vs-extracted-and-bitemporal.md).
+**Cursor briefings and repetition control.** The evening digest picks from entries whose `digest_id` is still unassigned (bounded by `evening_candidate_max_age_hours`) and claims the ones it uses, so a late or re-run digest neither skips nor repeats items. The morning brief reads only unclaimed entries without claiming them, plans across all topics with memory of the last 14 days of issues, and reports only new overnight developments; same-event stories within an issue are deduplicated by a strict matcher in `common/story_match.py` ([ADR 0006](./adr/0006-story-identity-and-repetition.md)). A run key that already exists in `digest_runs` is not synthesized again. See [ADR 0003](./adr/0003-raw-vs-extracted-and-bitemporal.md).
+
+**Events.** After extraction, `engine/event_linker.py` attaches an entry to an event when headline and entities match the strict rule within 72 hours and neither a number nor a direction (`加息`/`降息`) contradicts it. Near-identical texts are found by SimHash and confirmed by overlap; they reuse the original extraction. Unclear pairs stay apart. `engine/event_pool.py` offers briefings one candidate per event when `event_merging` is `on`.
+
+**Evidence.** `pipeline/evidence.py` runs after writing. It compares numbers with the source texts (`common/numbers.py`) and counts independent publishers. The model cannot set a label. See [ADR 0007](./adr/0007-events-and-evidence.md).
+
+**Preferences.** `engine/preferences.py` wraps the entry repository for briefings and adds a rank next to the stored score. Follows, mutes and ratings therefore change the order of candidates, never the archive. See [ADR 0008](./adr/0008-preferences-topics-and-backup-endpoint.md).
+
+**Drafts.** `pipeline/drafts.py` keeps the plan, web evidence and finished stories of an uncommitted issue in `app_state`, so that a retry writes only what is missing.
+
+## Topics and time
+
+`common/topics.py` and `common/issue_clock.py` hold the configured sections, time zone and briefing times. `AppConfig.activate()` sets them once at startup; prompts, rendering, commands and the API read them from there.
+
+## Scheduling
+
+`scheduler.py` runs collection, briefings and maintenance as three independent loops, so none can block another. The bot and the scheduler share one `BriefingService`, which owns the briefing lock, the pipeline parameters and delivery. A manual run before the due time goes through read-only wrappers (`briefing_preview.py`) and therefore cannot claim entries or occupy the scheduled issue. Every loop, the worker and the bot report to `liveness.py`; the healthcheck fails if any of them goes silent for longer than its own limit.
 
 ## LLM budget
 
@@ -49,6 +68,8 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 - **Daily budget:** request and token budgets reset at UTC midnight. General stages (`triage`, `extract*`) may use only `1 − LLM_RESERVED_BUDGET_RATIO` of the day. Reserved stages (`morning_brief`, `morning_plan`, `digest_*`, `weekly_meta`, `qa`, `photo_curate`, `html_translate`) may use the whole budget, and `/ask` stops short of a floor kept for the scheduled digest.
 
 Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An upstream `429` with a long `Retry-After` puts the whole limiter into a cooldown (capped at one hour).
+
+**Endpoints.** `pipeline/llm_endpoints.py` chooses between the main and the backup endpoint. The limiter counts both against one budget. Optional stages such as translation and photos never cause a switch.
 
 ## Degradation
 
@@ -65,6 +86,8 @@ Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An 
 | Morning cross-topic planner fails | Deterministic fallback drops stale repeats against yesterday's evening issue, merges cross-topic matches by topic priority, and uses the per-topic writer where an empty story list is allowed; the run is flagged `planner_fallback` and alerts through the operations webhook. |
 | Morning topic writer fails | Only that topic degrades to a deterministic rendering from the plan (headline hint plus entry summaries) and is reported as degraded; old candidates are never re-inserted. |
 | HTML translation fails or times out (240 s cap, less if the synthesis phase is nearly spent) | The Chinese briefing ships as usual. The affected story or visual block is hidden in the English view, which shows a notice and the source links; no Chinese text is mixed into it. No cooldown is started. |
+| The provider refuses one request (HTTP 400) | Only that item fails; after five refusals in a row everything pauses for five minutes. |
+| The main LLM endpoint keeps failing | The backup endpoint takes over if one is configured; the main one is tried again every five minutes. Without a backup, briefings are retried and drafts keep finished stories. |
 | Daily budget exhausted | Background work stops until UTC midnight; reserved stages keep their share. |
 
 ## Security model
@@ -72,10 +95,10 @@ Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An 
 | Threat | Mechanism | Where |
 | :--- | :--- | :--- |
 | SSRF through a fetched URL or redirect | Resolve the host and connect only to globally routable IPs (private, loopback, link-local, CGNAT `100.64.0.0/10`, multicast and unspecified rejected), checked at connect time; ports 80/443 only; text MIME types only; 2 MiB body cap (the evening photo fetcher accepts image MIME types with its own size cap, `pipeline/photo_fetcher.py`); at most 3 redirects, each re-validated | `collectors/http_safe.py` |
-| Prompt injection in fetched text | All external text is wrapped in `<untrusted_content id="<nonce>">`; literal delimiter tags in the content are neutralized; the LLM has no tools; outputs are parsed as JSON and validated with strict Pydantic schemas; exception: the evening `photo_curate` step passes image captions and credits in plain tag delimiters, and its output is still schema-validated | `common/text_norm.py`, `pipeline/prompts.py`, `pipeline/llm_client.py`, `pipeline/photo_curator.py` |
+| Prompt injection in fetched text | All external text is wrapped in `<untrusted_content id="<nonce>">`; literal delimiter tags in the content are neutralized; the LLM has no tools; outputs are parsed as JSON and validated with strict Pydantic schemas | `common/text_norm.py`, `pipeline/prompts.py`, `pipeline/llm_client.py`, `pipeline/photo_curator.py` |
 | Exposed inbound surface | Telegram long polling only; the API is exposed on the container network, optionally on one private address; the bot only answers one user's private chat | `bot/`, `docker-compose*.yml` |
 | Token misuse | Separate ingest and read tokens, both ≥ 32 characters and different, compared with `hmac.compare_digest` | `api/auth.py`, `config.py` |
-| Credential or traffic leak to the LLM endpoint | `LLM_BASE_URL` must be HTTPS, without userinfo, with a hostname | `config.py` |
+| Credential or traffic leak to the LLM endpoint | Endpoints must be HTTPS, without userinfo, with a hostname. Plain HTTP only with `LLM_ALLOW_PRIVATE_HTTP`, and only to private addresses | `config.py` |
 | Secrets in logs or alerts | Known secrets, bearer tokens, Telegram bot URLs and key-like query parameters are masked | `redaction.py` |
 | Container privileges | Runs as unprivileged user `app` (UID/GID `10001`); `docker-compose.yml` drops all Linux capabilities (`cap_drop: [ALL]`) and sets `no-new-privileges:true`; the application writes only to `/app/data` and `/tmp`, while `/app` code and fonts are read-only to it | `Dockerfile`, `docker-compose.yml` |
 

@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
-from src.common.schemas import TOPIC_FALLBACK
+from src.common.topics import TOPIC_FALLBACK
 from src.common.time_utils import now_utc_ms
 from src.storage.db.core import IntelDatabase
 from src.storage.db.entity_repo import EntityRepo
@@ -77,7 +77,7 @@ def _visual_blocks_json(raw: Any) -> str:
         return "{}"
 
 
-def _hydrate(row: sqlite3.Row) -> dict[str, Any]:
+def hydrate_story(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["entry_ids"] = _coerce_entry_ids(_json_list(row["entry_ids_json"]))
     data["web_sources"] = _coerce_web_sources(_json_list(row["web_sources_json"]))
@@ -171,7 +171,7 @@ class StoryRepo:
         sql += " ORDER BY created_at_ms DESC, id DESC LIMIT 1"
         async with self.db.read_conn() as conn:
             row = conn.execute(sql, params).fetchone()
-        return _hydrate(row) if row else None
+        return hydrate_story(row) if row else None
 
     async def list_stories_for_run(self, run_key: str) -> list[dict[str, Any]]:
         """Return all stories for one run_key ordered by numeric story code (E1, E2, ...)."""
@@ -184,7 +184,19 @@ class StoryRepo:
                 """,
                 (run_key,),
             ).fetchall()
-        return [_hydrate(row) for row in rows]
+        return [hydrate_story(row) for row in rows]
+
+    async def list_latest_day(self) -> list[dict[str, Any]]:
+        """Return all stories of the latest day that has any, newest issue first."""
+        async with self.db.read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM digest_stories
+                WHERE uk_date = (SELECT MAX(uk_date) FROM digest_stories)
+                ORDER BY run_key DESC, CAST(SUBSTR(story_code, 2) AS INTEGER), story_code
+                """
+            ).fetchall()
+        return [hydrate_story(row) for row in rows]
 
     async def get_story_by_ref(self, ref: str) -> dict[str, Any] | None:
         """Fetch a hydrated story by its `<run_key>:<story_code>` reference."""
@@ -197,7 +209,32 @@ class StoryRepo:
                 "SELECT * FROM digest_stories WHERE run_key = ? AND UPPER(story_code) = ? LIMIT 1",
                 (run_key.strip(), cleaned),
             ).fetchone()
-        return _hydrate(row) if row else None
+        return hydrate_story(row) if row else None
+
+    async def list_storyline(self, story: dict[str, Any], *, limit: int = 20) -> list[dict[str, Any]]:
+        """Return the reports of one storyline around a story, oldest first, the story included."""
+        async with self.db.read_conn() as conn:
+            rows = conn.execute(
+                """
+                WITH RECURSIVE chain(ref) AS (
+                    SELECT ?
+                    UNION
+                    SELECT s.follow_up_of FROM digest_stories s JOIN chain ON s.run_key || ':' || s.story_code = chain.ref
+                    WHERE s.follow_up_of <> ''
+                    UNION
+                    SELECT s.run_key || ':' || s.story_code FROM digest_stories s JOIN chain ON s.follow_up_of = chain.ref
+                    LIMIT 100
+                )
+                SELECT * FROM digest_stories
+                WHERE run_key || ':' || story_code IN (SELECT ref FROM chain)
+                   OR (storyline_key <> '' AND storyline_key = ? COLLATE NOCASE
+                       AND uk_date BETWEEN date(?, '-60 days') AND date(?, '+60 days'))
+                ORDER BY uk_date DESC, created_at_ms DESC LIMIT ?
+                """,
+                (f"{story['run_key']}:{story['story_code']}", str(story.get("storyline_key") or ""),
+                 story["uk_date"], story["uk_date"], limit),
+            ).fetchall()
+        return [hydrate_story(row) for row in reversed(rows)]
 
     async def build_reported_memory(
         self,
@@ -210,12 +247,10 @@ class StoryRepo:
         """Build the reported-story memory for given run keys (refs, 200-char facts, top entities)."""
         entities_reader = entity_repo if entity_repo is not None else EntityRepo(self.db)
         memory: list[dict[str, Any]] = []
-        for run_key in run_keys:
-            stories = await self.list_stories_for_run(run_key)
-            if not stories:
-                continue
-            all_entry_ids = [eid for story in stories for eid in story["entry_ids"]]
-            entity_map = await entities_reader.list_entities_for_entries(all_entry_ids)
+        by_run = {run_key: await self.list_stories_for_run(run_key) for run_key in run_keys}
+        entity_map = await entities_reader.list_entities_for_entries(
+            [entry_id for stories in by_run.values() for story in stories for entry_id in story["entry_ids"]])
+        for run_key, stories in by_run.items():
             for story in stories:
                 entities = self._top_story_entities(story["entry_ids"], entity_map, top_entities)
                 memory.append(
@@ -279,4 +314,4 @@ class StoryRepo:
         params.append(max(1, min(1000, int(limit))))
         async with self.db.read_conn() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [_hydrate(row) for row in rows]
+        return [hydrate_story(row) for row in rows]

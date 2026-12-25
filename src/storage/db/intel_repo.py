@@ -8,87 +8,10 @@ from typing import Any
 
 from src.common.schemas import IntelExtractionResult, NormalizedEntity
 from src.common.time_utils import now_utc_ms
-from src.storage.db._fts_query import (
-    _CJK_STOP_RE,
-    _append_like_clauses,
-    _escape_like,
-    _expand_cjk_ngrams,
-    _quote_fts_term,
-    _split_query_tokens,
-)
+from src.storage.db._ask_search import search_entries, search_overlap
+from src.storage.db._entry_query import build_entry_query
+from src.storage.db._entry_rows import _build_entities_text, _dedup_entities, _hydrate_entry, _load_entities_map
 from src.storage.db.core import IntelDatabase
-
-
-def _build_entities_text(entities: list[NormalizedEntity]) -> str:
-    seen: list[str] = []
-    for ent in entities:
-        for val in (ent.canonical_id, ent.display_name):
-            if val and val not in seen:
-                seen.append(val)
-    return " ".join(seen)
-
-
-def _dedup_entities(entities: list[NormalizedEntity]) -> list[NormalizedEntity]:
-    best: dict[tuple[str, str], NormalizedEntity] = {}
-    for ent in entities:
-        key = (ent.entity_type, ent.canonical_id)
-        prev = best.get(key)
-        if prev is None or ent.confidence > prev.confidence:
-            best[key] = ent
-    return list(best.values())
-
-
-def _hydrate_entry(row: sqlite3.Row, entities: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
-        "id": int(row["id"]),
-        "raw_item_id": int(row["raw_item_id"]),
-        "topic": row["topic"],
-        "importance_score": int(row["importance_score"]),
-        "stance": row["stance"],
-        "title_zh": row["title_zh"],
-        "summary_zh": row["summary_zh"],
-        "key_claims": json.loads(row["key_claims_json"]),
-        "catalysts": json.loads(row["catalysts_json"]),
-        "quotes": json.loads(row["quotes_json"]),
-        "entities_text": row["entities_text"],
-        "story_cluster_key": row["story_cluster_key"],
-        "model_name": row["model_name"],
-        "prompt_version": row["prompt_version"],
-        "digest_id": row["digest_id"],
-        "source_type": row["source_type"],
-        "source_id": row["source_id"],
-        "author": row["author"],
-        "url": row["url"],
-        "published_at_ms": int(row["published_at_ms"]),
-        "published_at_estimated": bool(row["published_at_estimated"]),
-        "extracted_at_ms": int(row["extracted_at_ms"]),
-        "entities": entities,
-    }
-
-
-def _load_entities_map(conn: sqlite3.Connection, entry_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
-    if not entry_ids:
-        return {}
-    placeholders = ",".join("?" for _ in entry_ids)
-    rows = conn.execute(
-        f"""
-        SELECT intel_entry_id, entity_type, canonical_id, display_name, sentiment, confidence
-        FROM item_entities
-        WHERE intel_entry_id IN ({placeholders})
-        ORDER BY confidence DESC, canonical_id ASC
-        """,
-        entry_ids,
-    ).fetchall()
-    result: dict[int, list[dict[str, Any]]] = {eid: [] for eid in entry_ids}
-    for row in rows:
-        result[int(row["intel_entry_id"])].append({
-            "entity_type": row["entity_type"],
-            "canonical_id": row["canonical_id"],
-            "display_name": row["display_name"],
-            "sentiment": row["sentiment"],
-            "confidence": float(row["confidence"]),
-        })
-    return result
 
 
 class IntelRepo:
@@ -231,31 +154,18 @@ class IntelRepo:
         min_score: int = 1,
         limit: int = 20,
         offset: int = 0,
+        before_id: int | None = None,
     ) -> tuple[int, list[dict]]:
-        """Query intel_entries with structured filters and hybrid trigram+LIKE search."""
-        fts_terms, short_terms = _split_query_tokens(q or "")
-        from_clause = (
-            "FROM intel_fts JOIN intel_entries e ON e.id = intel_fts.rowid "
-            "JOIN raw_items r ON r.id = e.raw_item_id"
-            if fts_terms
-            else "FROM intel_entries e JOIN raw_items r ON r.id = e.raw_item_id"
+        """Query intel_entries with structured filters and hybrid trigram+LIKE search.
+
+        With ``before_id`` the entries come in the order they were added, newest first, below that id.
+        """
+        from_clause, where_sql, order_sql, params = build_entry_query(
+            q, min_score=min_score, topic=topic, canonical_id=canonical_id, entity_type=entity_type,
+            since_ms=since_ms, until_ms=until_ms, before_id=before_id,
         )
-        where_parts: list[str] = ["e.importance_score >= ?"]
-        params: list[Any] = [min_score]
 
-        if fts_terms:
-            where_parts.append("intel_fts MATCH ?")
-            params.append(" ".join(_quote_fts_term(t) for t in fts_terms))
-        _append_like_clauses(short_terms, where_parts, params)
-
-        self._append_structured_filters(
-            where_parts, params, topic=topic, canonical_id=canonical_id,
-            entity_type=entity_type, since_ms=since_ms, until_ms=until_ms,
-        )
-        where_sql = " AND ".join(where_parts)
-        order_sql = "bm25(intel_fts, 2.0, 1.5, 1.0, 1.5) ASC, e.published_at_ms DESC" if fts_terms else "e.published_at_ms DESC"
-
-        async with self.db.read_conn() as conn:
+        def _query(conn: sqlite3.Connection) -> tuple[int, list[dict]]:
             total_row = conn.execute(f"SELECT COUNT(*) AS cnt {from_clause} WHERE {where_sql}", params).fetchone()
             total = int(total_row["cnt"]) if total_row else 0
             rows = conn.execute(
@@ -269,108 +179,33 @@ class IntelRepo:
                 [*params, limit, offset],
             ).fetchall()
             entities_map = _load_entities_map(conn, [int(row["id"]) for row in rows])
-        return total, [_hydrate_entry(row, entities_map.get(int(row["id"]), [])) for row in rows]
+            return total, [_hydrate_entry(row, entities_map.get(int(row["id"]), [])) for row in rows]
 
-    def _append_structured_filters(
-        self,
-        where_parts: list[str],
-        params: list[Any],
-        *,
-        topic: str | None,
-        canonical_id: str | None,
-        entity_type: str | None,
-        since_ms: int | None,
-        until_ms: int | None,
-    ) -> None:
-        if topic:
-            where_parts.append("e.topic = ?")
-            params.append(topic)
-        if since_ms is not None:
-            where_parts.append("e.published_at_ms >= ?")
-            params.append(since_ms)
-        if until_ms is not None:
-            where_parts.append("e.published_at_ms <= ?")
-            params.append(until_ms)
-        if canonical_id or entity_type:
-            sub_parts: list[str] = ["ie.intel_entry_id = e.id"]
-            if canonical_id:
-                sub_parts.append("ie.canonical_id = ?")
-                params.append(canonical_id.strip().upper())
-            if entity_type:
-                sub_parts.append("ie.entity_type = ?")
-                params.append(entity_type.strip().upper())
-            where_parts.append(f"EXISTS (SELECT 1 FROM item_entities ie WHERE {' AND '.join(sub_parts)})")
+        return await self.db.run_read(_query)
 
-    async def search_fts_or_like(self, query: str, limit: int = 30) -> list[dict]:
-        """Search intel_fts (trigram) with <3-char LIKE fallback and OR expansion for /ask."""
-        fts_terms, short_terms = _split_query_tokens(query, expand_cjk_phrases=True)
-        if not fts_terms and not short_terms:
-            return []
-        async with self.db.read_conn() as conn:
-            hits = self._run_ask_and_query(conn, fts_terms, short_terms, limit)
-            if hits or (len(fts_terms) + len(short_terms) <= 1):
-                return hits
-            return self._run_ask_or_query(conn, fts_terms, short_terms, limit)
-
-    def _run_ask_and_query(
-        self, conn: sqlite3.Connection, fts_terms: list[str], short_terms: list[str], limit: int
+    async def search_fts_or_like(
+        self, query: str, limit: int = 30, *, since_ms: int | None = None, until_ms: int | None = None
     ) -> list[dict]:
-        params: list[Any] = []
-        where_parts: list[str] = []
-        if fts_terms:
-            where_parts.append("intel_fts MATCH ?")
-            params.append(" ".join(_quote_fts_term(t) for t in fts_terms))
-            from_sql = "FROM intel_fts JOIN intel_entries e ON e.id = intel_fts.rowid JOIN raw_items r ON r.id = e.raw_item_id"
-            bm25_expr = "bm25(intel_fts, 2.0, 1.5, 1.0, 1.5)"
-            order_sql = f"{bm25_expr} ASC, e.published_at_ms DESC"
-        else:
-            from_sql = "FROM intel_entries e JOIN raw_items r ON r.id = e.raw_item_id"
-            bm25_expr = "0.0"
-            order_sql = "e.published_at_ms DESC"
-        _append_like_clauses(short_terms, where_parts, params)
-        rows = conn.execute(
-            f"SELECT e.*, r.source_type, r.source_id, r.author, r.url, r.published_at_estimated, "
-            f"{bm25_expr} AS bm25_score {from_sql} WHERE {' AND '.join(where_parts)} ORDER BY {order_sql} LIMIT ?",
-            [*params, limit],
-        ).fetchall()
-        return self._rows_to_ask_dicts(conn, rows)
+        """Search entries by relevance, optionally within a period."""
 
-    def _run_ask_or_query(
-        self, conn: sqlite3.Connection, fts_terms: list[str], short_terms: list[str], limit: int
+        return await self.db.run_read(lambda conn: self._scored(conn, search_entries(
+            conn, query, limit=limit, since_ms=since_ms, until_ms=until_ms)))
+
+    async def search_overlap(
+        self, words: list[str], *, min_matches: int, limit: int = 30,
+        since_ms: int | None = None, until_ms: int | None = None,
     ) -> list[dict]:
-        merged: dict[int, dict] = {}
-        if fts_terms:
-            rows = conn.execute(
-                "SELECT e.*, r.source_type, r.source_id, r.author, r.url, r.published_at_estimated, "
-                "bm25(intel_fts, 2.0, 1.5, 1.0, 1.5) AS bm25_score FROM intel_fts "
-                "JOIN intel_entries e ON e.id = intel_fts.rowid JOIN raw_items r ON r.id = e.raw_item_id "
-                "WHERE intel_fts MATCH ? ORDER BY bm25_score ASC, e.published_at_ms DESC LIMIT ?",
-                (" OR ".join(_quote_fts_term(t) for t in fts_terms), limit),
-            ).fetchall()
-            for item in self._rows_to_ask_dicts(conn, rows):
-                merged[item["id"]] = item
-        if short_terms:
-            or_clauses: list[str] = []
-            params: list[Any] = []
-            _append_like_clauses(short_terms, or_clauses, params)
-            rows = conn.execute(
-                f"SELECT e.*, r.source_type, r.source_id, r.author, r.url, r.published_at_estimated, "
-                f"0.0 AS bm25_score FROM intel_entries e JOIN raw_items r ON r.id = e.raw_item_id "
-                f"WHERE {' OR '.join(or_clauses)} ORDER BY e.published_at_ms DESC LIMIT ?",
-                [*params, limit],
-            ).fetchall()
-            for item in self._rows_to_ask_dicts(conn, rows):
-                merged.setdefault(item["id"], item)
-        return list(merged.values())[:limit]
+        """Last resort for differently worded questions: entries sharing several words with them."""
+        return await self.db.run_read(lambda conn: self._scored(conn, search_overlap(
+            conn, words, min_matches=min_matches, limit=limit, since_ms=since_ms, until_ms=until_ms)))
 
-    def _rows_to_ask_dicts(self, conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
-        entities_map = _load_entities_map(conn, [int(r["id"]) for r in rows])
-        out: list[dict] = []
-        for row in rows:
-            item = _hydrate_entry(row, entities_map.get(int(row["id"]), []))
-            item["bm25_score"] = float(row["bm25_score"])
-            out.append(item)
-        return out
+    @staticmethod
+    def _scored(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
+        entities = _load_entities_map(conn, [int(row["id"]) for row in rows])
+        return [
+            {**_hydrate_entry(row, entities.get(int(row["id"]), [])), "bm25_score": float(row["bm25_score"])}
+            for row in rows
+        ]
 
     @staticmethod
     def _exclude_sources_clause(exclude_source_ids: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:

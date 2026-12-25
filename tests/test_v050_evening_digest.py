@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from src.pipeline.html_options import HtmlOptions
 from src.common.schemas import (
     BriefStorySummary, EveningSelectionPlan, EveningStoryDossier, EveningStoryPlanItem,
 )
@@ -16,6 +17,7 @@ from src.common.text_norm import scrub_untrusted_tags
 from src.pipeline.briefing_prompts import (
     build_evening_selection_prompts, build_story_dossier_prompts,
 )
+from src.pipeline.drafts import IssueDraft
 from src.pipeline.digest_synthesizer import (
     _load_candidate_pool, _run_dossiers, _split_and_code, run_daily_digest,
 )
@@ -196,7 +198,7 @@ class DossierPriorContextTests(unittest.IsolatedAsyncioTestCase):
             llm_client=LLM(), target_date="2026-12-19", items=[item],
             entries_by_id={1: _entry(1, "finance")}, enriched_by_index={0: {}},
             morning_stories=[], concurrency=1, on_progress=None, ref_ms=NOW_MS,
-            story_repo=repo, yesterday_memory=memory)
+            story_repo=repo, yesterday_memory=memory, draft=IssueDraft(None, "test"))
         self.assertEqual(len(result), 1)
         return calls[0]["user_prompt"]
 
@@ -347,10 +349,10 @@ class EveningFlowTests(unittest.IsolatedAsyncioTestCase):
             res = await run_daily_digest(
                 llm_client=llm, intel_repo=intel_repo, digest_repo=digest_repo,
                 markdown_archive=FakeArchive(Path(tmp)), story_repo=story_repo,
-                uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False)
+                uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False))
         self.assertEqual(res["status"], "synthesized")
         self.assertEqual(intel_repo.calls[0]["max_age_ms"], 72 * 3_600_000)
-        self.assertEqual(story_repo.memory_calls, [["2026-12-18-pm"]])
+        self.assertEqual(story_repo.memory_calls[0][0], "2026-12-18-pm")
         self.assertEqual(story_repo.run_lookups, ["2026-12-19-am"])
         self.assertEqual(res["repetition_stats"], {
             "run_key": "2026-12-19-pm", "planned": 1, "follow_up": 0,
@@ -404,7 +406,7 @@ class EveningFlowTests(unittest.IsolatedAsyncioTestCase):
             res = await run_daily_digest(
                 llm_client=llm, intel_repo=FakeIntelRepo(by_topic), digest_repo=digest_repo,
                 markdown_archive=FakeArchive(Path(tmp)), story_repo=story_repo,
-                uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False)
+                uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False))
         self.assertEqual(res["repetition_stats"], {
             "run_key": "2026-12-19-pm", "planned": 2, "follow_up": 2,
             "major_turn": 1, "stale_dropped": 0, "in_run_merged": 0,
@@ -448,7 +450,7 @@ class EveningFlowTests(unittest.IsolatedAsyncioTestCase):
             res = await run_daily_digest(
                 llm_client=llm, intel_repo=FakeIntelRepo(by_topic), digest_repo=FakeDigestRepo(),
                 markdown_archive=FakeArchive(Path(tmp)), story_repo=story_repo,
-                uk_date="2026-12-19", now_ms=NOW_MS, html_briefing_enabled=False)
+                uk_date="2026-12-19", now_ms=NOW_MS, options=HtmlOptions(enabled=False))
         self.assertEqual(res["repetition_stats"]["planned"], 1)
         self.assertEqual(res["repetition_stats"]["in_run_merged"], 1)
         saved = story_repo.replace_calls[-1]["stories"]

@@ -14,6 +14,7 @@ from unittest.mock import patch
 import httpx
 from PIL import Image
 
+from src.pipeline.html_options import HtmlOptions
 from src.common.schemas import EveningSelectionPlan, EveningStoryDossier, EveningStoryPlanItem
 from src.config import EnvSettings
 from src.engine.rate_limiter import RateLimiter
@@ -361,10 +362,11 @@ class RenderPhotoTests(unittest.TestCase):
             run_key="2026-12-08-pm", target_date="2026-12-08", stories=[self._STORY],
             entries_by_id={}, funnel_stats=None, font_css="", photos_by_code={"E1": photo})
 
-    def test_photo_sits_after_deck_before_figures_and_is_escaped(self) -> None:
+    def test_photo_opens_the_full_text_and_is_escaped(self) -> None:
         html = self._render(self._PHOTO)
         self.assertLess(html.index('<p class="deck">'), html.index('<figure class="story-photo">'))
-        self.assertLess(html.index('<figure class="story-photo">'), html.index('class="figs-wrap"'))
+        self.assertLess(html.index('class="figs-wrap"'), html.index('<details class="more">'))
+        self.assertLess(html.index('<details class="more">'), html.index('<figure class="story-photo">'))
         self.assertIn("&lt;script&gt;图注&lt;/script&gt;", html)
         self.assertNotIn("<script>图注", html)
         self.assertIn("图：Reuters &lt;b&gt;", html)
@@ -422,8 +424,7 @@ class EndToEndPhotoTests(unittest.IsolatedAsyncioTestCase):
             await run_daily_digest(
                 llm_client=llm, intel_repo=FakeIntelRepo(_by_topic_four()), digest_repo=FakeDigestRepo(),
                 markdown_archive=archive, story_repo=story_repo, web_search=object(),
-                uk_date="2026-12-07", now_ms=NOW_MS, html_embed_fonts=False,
-                html_briefing_enabled=True, html_evening_images_enabled=True, html_evening_max_photos=6)
+                uk_date="2026-12-07", now_ms=NOW_MS, options=HtmlOptions(embed_fonts=False, images=True, max_photos=6))
 
         html = archive.html["2026-12-07-pm"]
         self.assertIn(photo["data_uri"], html)

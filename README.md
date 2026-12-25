@@ -12,8 +12,9 @@ A self-hosted news and discussion collector that turns hundreds of daily items i
 
 - **Collects** RSS feeds, YouTube transcripts, Reddit and Hacker News threads, rising GitHub repositories, links you send to the bot, and text pushed over an internal API, all normalized to plain text.
 - **Distils** them with any OpenAI-compatible LLM: scores each item, extracts summaries, stances and normalized entities (tickers, companies, macro bodies), and archives everything in SQLite with full-text search.
-- **Briefs** you on Telegram: a quick morning overview at 07:15, an evening deep digest at 20:00 with web-verified context and community reaction, both as self-contained offline HTML files with a Chinese/English toggle, plus a Sunday weekly review.
-- **Answers** questions about the archive (`/ask`) with titles, dates and links, and serves the same archive to other services over an authenticated internal API.
+- **Briefs** you on Telegram: a quick morning overview at 07:15, an evening deep digest at 20:00 with web-verified context and community reaction, both as self-contained offline HTML files with a Chinese/English toggle, plus a Sunday weekly review that checks what the last one expected. Hours, time zone and sections are yours to set.
+- **Follows your interests:** companies, people and sections you follow move up, muted ones disappear, and important news you did not ask for still gets through.
+- **Answers** questions about the archive (just type them) with titles, dates and links, and serves the same archive to other services over an authenticated internal API.
 
 ## How it works
 
@@ -66,13 +67,13 @@ Self-hosted LLM news digests are a crowded space. A few well-documented examples
 - **An editorial format:** offline single-file HTML briefings with deep stories, a short "briefs" column and photos.
 - **Measured, not estimated:** in its first days the author's deployment collected about 540 items a day from 51 sources and used about 900 LLM requests and 2.4M tokens a day, with 8 of 9 scheduled briefings delivered on time ([figures](docs/BUILD_HISTORY.md#running-it)). LLM cost: a flat USD 10 a month (subscription to an OpenAI-compatible provider).
 
-## Quickstart
+## Install in ten minutes
 
 **Prerequisites**
 
 - Docker Engine with the Docker Compose plugin, v2 or later (tested on v5.7.1). The bundled compose file uses the long bind-mount syntax with `create_host_path: false`; see the [Compose release notes](https://github.com/docker/compose/releases) and the note in [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) about [docker/compose#13602](https://github.com/docker/compose/issues/13602).
 - Internet access at build time: the image downloads the OFL-licensed Noto Serif SC font for the HTML briefings.
-- An OpenAI-compatible LLM endpoint (HTTPS), a Telegram bot token from @BotFather, and your Telegram user id.
+- An OpenAI-compatible LLM endpoint (HTTPS, or a [local model](docs/CONFIGURATION.md#local-models)), a Telegram bot token from @BotFather, and your Telegram user id.
 
 **Run** (from a clone of this repository)
 
@@ -80,11 +81,28 @@ Self-hosted LLM news digests are a crowded space. A few well-documented examples
 cp .env.example .env                  # fill in LLM_*, TELEGRAM_*, and two different 32+ char API tokens
 cp config.example.yaml config.yaml    # optional: edit sources
 mkdir -p data && sudo chown 10001:10001 data   # container runs as UID/GID 10001
-docker compose up -d --build
-docker compose exec intel-hub python -m src.healthcheck
+docker compose build
+docker compose run --rm intel-hub python -m src.doctor   # checks everything and says what to fix
+docker compose up -d
 ```
 
-Send `/help` to your bot. To let other containers call the API, or to bind it to one private IP, copy [`docker-compose.override.example.yml`](docker-compose.override.example.yml) to `docker-compose.override.yml`.
+Send any question or `/help` to your bot. To let other containers call the API, or to bind it to one private IP, copy [`docker-compose.override.example.yml`](docker-compose.override.example.yml) to `docker-compose.override.yml`.
+
+## Every day
+
+- **Read** the short view of a briefing and press an item's button when you want its facts, viewpoints and sources.
+- **Ask** by typing: `昨天美联储说了什么`, then `那对股价呢？`.
+- **Shape it** with `/follow 英伟达`, `/mute 7天 加密货币`, or the `有用` / `没用` buttons.
+- **Save or subscribe** by sending a link.
+
+All of it: [`docs/USAGE.md`](docs/USAGE.md).
+
+## When something breaks
+
+1. Send `/status`. It says in plain words what is wrong and what to do.
+2. If the bot does not answer, run `docker compose exec intel-hub python -m src.doctor`.
+3. To try a change without sending anything, run `docker compose exec intel-hub python -m src.main --dry-run pm`.
+4. The database is backed up every day: [restore a copy](docs/USAGE.md#backups).
 
 ## Optional features
 
@@ -92,6 +110,7 @@ Everything below can be left empty; Intel Hub degrades instead of failing.
 
 | If you don't configure | What happens |
 | :--- | :--- |
+| `LLM_FALLBACK_*` (backup model endpoint) | While the only endpoint is down, briefings wait or fall back to stored summaries. |
 | `TAVILY_API_KEYS` (web search) | `/ask` answers from the local archive only; evening stories use extracted content without web verification. |
 | `OPS_NOTIFY_URL` (alert webhook) | No alerts are sent; failures are only logged. |
 | `html_evening_images_enabled: false`, or a text-only `LLM_SYNTHESIS_MODEL` | Evening briefings have no photos. |
@@ -120,7 +139,7 @@ One evening story, **synthetic** (invented for this README), in the original Chi
 | [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) | Every `.env` and `config.yaml` setting, LLM endpoint requirements |
 | [`docs/USAGE.md`](docs/USAGE.md) | Schedule and Telegram commands |
 | [`docs/SOURCES.md`](docs/SOURCES.md) | Choosing sources |
-| [`docs/INTERNAL_API_CONTRACT.md`](docs/INTERNAL_API_CONTRACT.md) | Internal HTTP API (`/api/v1`) |
+| [`docs/INTERNAL_API_CONTRACT.md`](docs/INTERNAL_API_CONTRACT.md) | Internal HTTP API (`/api/v1`), with [`openapi.json`](docs/openapi.json) |
 | [`docs/adr/`](docs/adr/) | Architecture decision records |
 | [`docs/BUILD_HISTORY.md`](docs/BUILD_HISTORY.md) | How the project was built |
 | [`CHANGELOG.md`](CHANGELOG.md) · [`SECURITY.md`](SECURITY.md) · [`AGENTS.md` (v0.4.0)](https://github.com/fzh0919/intel-hub/blob/v0.4.0/AGENTS.md) | Changes, vulnerability reporting, rules for coding agents |
@@ -135,30 +154,27 @@ The code was written by AI coding agents under my direction; I did not write it 
 **Limitations**
 
 - Core synthesis, Telegram messages, Markdown archives and `/ask` are in Simplified Chinese; offline HTML briefings include an optional Chinese/English toggle.
-- Schedules use UK time (`Europe/London`).
-- Four fixed topics: `headlines`, `politics`, `finance`, `tech_ai`.
+- The weekly review page has no English view.
+- The `headlines` section cannot be removed: it collects what fits nowhere else.
 - Telegram is the only delivery channel.
-- Remote HTTPS OpenAI-compatible endpoints only; local `http://` endpoints are rejected.
 - No evaluation set for LLM output quality.
 - Single user, single process, single SQLite file.
 
 **Roadmap**
 
-- Configurable topics and time zone.
-- Local HTTP LLM endpoints.
-- A `--dry-run` mode to preview briefings without sending them.
+- 1.0.0 follows after the 0.9 line has run for 14 days without a missed or repeated briefing.
 
 ## Development
 
 ```bash
 uv venv --python 3.12.13
-uv pip install -r requirements.txt
+uv pip install --require-hashes -r requirements.lock
 python -m compileall -q src tests
 python -m unittest discover -s tests -p "test_*.py"
 python scripts/audit_arch.py
 ```
 
-All three must pass before a change is done; CI runs them on every push to `main` and every pull request. Rules for coding agents, as published with 0.4.0, are in [`AGENTS.md`](https://github.com/fzh0919/intel-hub/blob/v0.4.0/AGENTS.md).
+The last three must pass before a change is done; CI runs them on every push to `main` and every pull request. Rules for coding agents, as published with 0.4.0, are in [`AGENTS.md`](https://github.com/fzh0919/intel-hub/blob/v0.4.0/AGENTS.md).
 
 ## License
 

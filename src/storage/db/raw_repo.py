@@ -207,7 +207,7 @@ class RawRepo:
             return int(cur.lastrowid), False, None
 
     async def fetch_pending_for_triage(self, limit: int = 20) -> list[dict]:
-        """Return oldest PENDING raw items with retained text for Stage 1 triage."""
+        """Return PENDING items for triage: links sent by hand first, then the newest news."""
         async with self.db.read_conn() as conn:
             rows = conn.execute(
                 """
@@ -216,12 +216,23 @@ class RawRepo:
                        raw_text, char_count, retry_count
                 FROM raw_items
                 WHERE status = 'PENDING' AND raw_text IS NOT NULL
-                ORDER BY ingested_at_ms ASC
+                ORDER BY source_id = 'telegram_adhoc' DESC, published_at_ms DESC, id DESC
                 LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    async def expire_stale_pending(self, before_ms: int) -> int:
+        """Drop news that waited too long to matter, so that a backlog cannot grow without end."""
+        async with self.db.write_tx() as conn:
+            return conn.execute(
+                """
+                UPDATE raw_items SET status = 'REJECTED', triage_reason = 'expired in backlog'
+                WHERE status = 'PENDING' AND ingested_at_ms < ? AND source_id != 'telegram_adhoc'
+                """,
+                (before_ms,),
+            ).rowcount
 
     async def fetch_triaged_for_extract(self, limit: int = 10) -> list[dict]:
         """Return highest-scoring TRIAGED raw items for Stage 2 extraction."""
@@ -234,7 +245,7 @@ class RawRepo:
                        ingested_at_ms, raw_text, char_count, retry_count
                 FROM raw_items
                 WHERE status = 'TRIAGED' AND raw_text IS NOT NULL
-                ORDER BY COALESCE(triage_score, 0) DESC, ingested_at_ms ASC
+                ORDER BY source_id = 'telegram_adhoc' DESC, COALESCE(triage_score, 0) DESC, published_at_ms DESC, id DESC
                 LIMIT ?
                 """,
                 (limit,),
@@ -304,6 +315,20 @@ class RawRepo:
                 (new_retries, next_status, clipped, raw_id),
             )
         return next_status
+
+    async def requeue_failed(self) -> int:
+        """Give failed items another round; those already scored continue at extraction."""
+        async with self.db.write_tx() as conn:
+            return conn.execute(
+                "UPDATE raw_items SET status = CASE WHEN triaged_at_ms IS NULL THEN 'PENDING' ELSE 'TRIAGED' END, "
+                "retry_count = 0 WHERE status = 'FAILED' AND raw_text IS NOT NULL").rowcount
+
+    async def dismiss_failed(self) -> int:
+        """Stop reporting failed items; the last error stays on the row."""
+        async with self.db.write_tx() as conn:
+            return conn.execute(
+                "UPDATE raw_items SET status = 'REJECTED', triage_reason = 'dismissed after errors' "
+                "WHERE status = 'FAILED'").rowcount
 
     async def count_by_status(self) -> dict[str, int]:
         """Return item counts grouped by raw_items.status."""
@@ -375,15 +400,16 @@ class RawRepo:
                     INSERT INTO source_health (
                         source_id, source_type, last_attempt_at_ms, last_success_at_ms,
                         consecutive_failures, cooldown_until_ms, last_error, items_ingested_total
-                    ) VALUES (?, ?, ?, NULL, 1, ?, ?, 0)
+                    ) VALUES (?, ?, ?, NULL, 1, ?, ?, ?)
                     ON CONFLICT(source_id) DO UPDATE SET
                         source_type = excluded.source_type,
                         last_attempt_at_ms = excluded.last_attempt_at_ms,
                         consecutive_failures = source_health.consecutive_failures + 1,
                         cooldown_until_ms = excluded.cooldown_until_ms,
-                        last_error = excluded.last_error
+                        last_error = excluded.last_error,
+                        items_ingested_total = source_health.items_ingested_total + excluded.items_ingested_total
                     """,
-                    (source_id, source_type, attempt_ms, cooldown_until_ms, clipped_err),
+                    (source_id, source_type, attempt_ms, cooldown_until_ms, clipped_err, items_added),
                 )
             row = conn.execute("SELECT * FROM source_health WHERE source_id = ?", (source_id,)).fetchone()
             assert row is not None

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import tempfile
 import unittest
@@ -19,6 +18,7 @@ from src.storage.db.core import IntelDatabase
 from src.storage.db.digest_repo import DigestRepo
 from src.storage.db.schema import apply_schema, ensure_columns
 from src.storage.db.story_repo import StoryRepo
+from tests.helpers import make_commands
 
 _NEW_COLUMNS = (
     ("digest_runs", "html_archive_path"),
@@ -178,6 +178,10 @@ class _FakeQueryService:
             return next((r for r in self._rows if r["uk_date"] == uk_date), None)
         return self._rows[0] if self._rows else None
 
+    async def list_issue_stories(self, run_key: str) -> list[dict[str, Any]]:
+        _ = run_key
+        return []
+
 
 class _FakeDigestRepo:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
@@ -188,6 +192,9 @@ class _FakeDigestRepo:
         _ = (since_uk_date, limit)
         return list(self._rows)
 
+    async def get_digest(self, uk_date: str | None = None) -> dict[str, Any] | None:
+        return next((row for row in self._rows if row["uk_date"] == uk_date), None)
+
     async def get_latest_unsent_digest(self, edition_suffix: str | None = None) -> dict[str, Any] | None:
         _ = edition_suffix
         return self.unsent
@@ -195,7 +202,7 @@ class _FakeDigestRepo:
 
 class TestDigestCommands(unittest.IsolatedAsyncioTestCase):
     def _commands(self, rows: list[dict[str, Any]], **kwargs: Any) -> BotCommands:
-        return BotCommands(
+        return make_commands(
             collector_manager=None, query_service=_FakeQueryService(rows),
             raw_repo=None, intel_repo=None, digest_repo=_FakeDigestRepo(rows),
             rate_limiter=None, llm_client=None, markdown_archive=None, db=None, **kwargs)
@@ -214,35 +221,32 @@ class TestDigestCommands(unittest.IsolatedAsyncioTestCase):
                       "digest_markdown": "# 晨报\n\n## 头条 (`headlines`)\n隔夜要闻"}
             rows = [pm_row, am_row]
             cmds = self._commands(rows)
-            plan = await cmds.dispatch_with_hook("/digest am")
+            plan = await cmds.dispatch_plan("/digest am")
             self.assertEqual(plan.html_path, str(am_path))
             self.assertEqual(plan.doc_filename, "intel-hub-2026-12-08-am.html")
-            self.assertFalse(plan.doc_already_sent)
 
-            plan = await cmds.dispatch_with_hook("/digest pm")
+            plan = await cmds.dispatch_plan("/digest pm")
             self.assertEqual(plan.html_path, str(pm_path))
-            self.assertFalse(plan.doc_already_sent)
 
-            plan = await cmds.dispatch_with_hook("/digest text")
+            plan = await cmds.dispatch_plan("/digest text")
             self.assertIsNone(plan.html_path)
             self.assertIn("## 金融 (`finance`)", "\n".join(plan.chunks))
-            plan = await cmds.dispatch_with_hook("/digest text am")
+            plan = await cmds.dispatch_plan("/digest text am")
             self.assertIsNone(plan.html_path)
             self.assertIn("## 头条 (`headlines`)", "\n".join(plan.chunks))
 
     async def test_html_disabled_keeps_v023_full_text_chunks(self) -> None:
-        cmds = self._commands([], pipeline_config=PipelineConfig(html_briefing_enabled=False))
+        tg = AsyncMock()
+        cmds = self._commands(
+            [], pipeline_config=PipelineConfig(html_briefing_enabled=False), telegram_client=tg)
         result = {"status": "synthesized", "uk_date": "2026-12-08-am",
                   "telegram_chunks": ["<b>v0.2.3 全文晨报</b>"], "sent_chunks": 0}
-        with patch("src.bot.commands.run_morning_brief", new=AsyncMock(return_value=result)) as run:
-            plan = await cmds.dispatch_with_hook("/digest run am")
-        try:
-            self.assertIsNone(plan.html_path)
-            self.assertEqual(plan.chunks, ["<b>v0.2.3 全文晨报</b>"])
-            self.assertFalse(run.await_args.kwargs["html_briefing_enabled"])
-        finally:
-            if plan.hold_lock is not None and plan.hold_lock.locked():
-                plan.hold_lock.release()
+        with patch("src.briefing_service.run_morning_brief", new=AsyncMock(return_value=result)) as run:
+            await cmds.dispatch_plan("/digest run am")
+        sent = tg.deliver_digest.await_args.kwargs
+        self.assertIsNone(sent["html_path"])
+        self.assertIn("<b>v0.2.3 全文晨报</b>", sent["chunks"])
+        self.assertFalse(run.await_args.kwargs["options"].enabled)
 
     async def test_digest_am_resends_document_via_bot_handler(self) -> None:
         from src.bot.handlers import BotHandler

@@ -2,27 +2,32 @@
 
 from __future__ import annotations
 
-import asyncio
 import html
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from src.bot.assistant import Assistant
+from src.bot.browse import Browser, story_buttons
+from src.bot.conversation import Conversation, StateStore
+from src.bot.preference_commands import PreferenceCommands
+from src.bot.status_report import StatusReport
+from src.storage.db.preference_repo import PreferenceRepo
+from src.bot.replies import CommandPlan, RequestContext
+from src.bot.source_commands import SourceCommands, subscribe_button
+from src.briefing_service import BriefingService, Edition
 from src.collectors.base import FetchError, SSRFError
-from src.common.schemas import TOPIC_FALLBACK, VALID_TOPICS, TopicType
+from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK, TopicType, topics_enum
 from src.common.time_utils import ms_to_iso_uk, ms_to_uk_date, now_utc_ms
-from src.config import PipelineConfig
-from src.pipeline.digest_synthesizer import format_html_link, run_daily_digest, safe_http_url, split_telegram_html
-from src.pipeline.morning_digest import run_morning_brief
-from src.pipeline.qa_agent import answer_question
-from src.ops_notifier import alert_brief_fallback
+from src.source_registry import SourceRegistry
+from src.pipeline.digest_synthesizer import format_html_link, safe_http_url, split_telegram_html
 
 logger = logging.getLogger(__name__)
 
 _URL_PREFIX_RE = re.compile(r"^https?://\S+", re.IGNORECASE)
+_START_LINK_RE = re.compile(r"^((\d{4}-\d{2}-\d{2})-(?:am|pm))(?:_([EM]\d{1,2}))?$")
 _DIGEST_USAGE = (
     "用法：<code>/digest [am|pm|topic]</code>、<code>/digest text [am|pm]</code> "
     "或 <code>/digest run [am|pm]</code>"
@@ -30,12 +35,12 @@ _DIGEST_USAGE = (
 
 
 def _coerce_topic(raw: str | None) -> TopicType:
-    if raw and raw.strip().lower() in VALID_TOPICS:
+    if raw and raw.strip().lower() in ACTIVE_TOPICS:
         return raw.strip().lower()  # type: ignore[return-value]
     return TOPIC_FALLBACK
 
 
-def _edition_token(raw: str) -> str | None:
+def _edition_token(raw: str) -> Edition | None:
     if raw in {"am", "morning"}:
         return "am"
     if raw in {"pm", "evening"}:
@@ -43,19 +48,20 @@ def _edition_token(raw: str) -> str | None:
     return None
 
 
-@dataclass(slots=True)
-class CommandPlan:
-    """Outbound message chunks plus optional delivery progress/success callbacks."""
+# Shown in Telegram's menu. Everything here also works from buttons or plain text.
+BOT_MENU: list[tuple[str, str]] = [
+    ("today", "最新简报，点编号看详情"),
+    ("find", "找旧闻，可带时间和主题"),
+    ("follow", "关注公司、人物或主题"),
+    ("weekly", "最新周报"),
+    ("sources", "信源状态与管理"),
+    ("settings", "关注、少看、突发提醒"),
+    ("status", "现在一切正常吗"),
+    ("new", "换个话题，不参考前面的对话"),
+    ("help", "使用说明"),
+]
 
-    chunks: list[str]
-    on_sent: Callable[[], Awaitable[None]] | None = None
-    start_at: int = 0
-    on_chunk_sent: Callable[[int], Awaitable[None]] | None = None
-    hold_lock: asyncio.Lock | None = None
-    html_path: str | None = None
-    doc_filename: str = ""
-    doc_already_sent: bool = False
-    on_doc_sent: Callable[[], Awaitable[None]] | None = None
+Handler = Callable[[str, RequestContext], Awaitable[CommandPlan]]
 
 
 class BotCommands:
@@ -67,110 +73,159 @@ class BotCommands:
         collector_manager: Any,
         query_service: Any,
         raw_repo: Any,
-        intel_repo: Any,
         digest_repo: Any,
         rate_limiter: Any,
         llm_client: Any,
-        markdown_archive: Any,
         db: Any,
-        digest_min_score: int = 6,
+        briefings: BriefingService | None = None,
         web_search: Any = None,
-        qa_web_mode: str = "always",
-        story_repo: Any | None = None,
-        pipeline_config: Any | None = None,
-        digest_lock: asyncio.Lock | None = None,
-        digest_excluded_source_ids: tuple[str, ...] = (),
-        fonts_dir: Path | None = None,
-        ops_notifier: Any | None = None,
+        qa_web_mode: str = "auto",
+        state: StateStore | None = None,
+        source_registry: SourceRegistry | None = None,
+        preferences: PreferenceRepo | None = None,
     ) -> None:
         self._collector_manager = collector_manager
         self._query_service = query_service
         self._raw_repo = raw_repo
-        self._intel_repo = intel_repo
         self._digest_repo = digest_repo
         self._rate_limiter = rate_limiter
         self._llm_client = llm_client
-        self._markdown_archive = markdown_archive
         self._db = db
-        self._digest_min_score = digest_min_score
+        self._briefings = briefings
         self._web_search = web_search
         self._qa_web_mode = qa_web_mode
-        self._story_repo = story_repo
-        self._pipeline_config = pipeline_config or PipelineConfig()
-        self._digest_lock = digest_lock or asyncio.Lock()
-        self._digest_excluded_source_ids = tuple(digest_excluded_source_ids)
-        self._fonts_dir = fonts_dir
-        self._ops = ops_notifier
+        self._sources = (
+            SourceCommands(source_registry, collector_manager, raw_repo) if source_registry is not None else None)
+        self._browser = Browser(query_service, digest_repo)
+        self._assistant = Assistant(
+            llm_client=llm_client, query_service=query_service, rate_limiter=rate_limiter,
+            conversation=Conversation(state), web_search=web_search, web_mode=qa_web_mode)
+        self._status = StatusReport(
+            raw_repo=raw_repo, digest_repo=digest_repo, query_service=query_service, rate_limiter=rate_limiter, db=db,
+            web_search=web_search, web_mode=qa_web_mode, briefings=briefings, source_registry=source_registry)
+        self._reader = (
+            PreferenceCommands(
+                preferences, query_service, state,
+                is_source=lambda name: source_registry is not None and source_registry.get(name) is not None)
+            if preferences is not None and state is not None else None)
+        self._handlers: dict[str, Handler] = self._build_handlers()
+
+    def _preference_handlers(self, plan: Callable[[Callable[[str], Awaitable[CommandPlan]]], Handler]) -> dict[str, Handler]:
+        if self._reader is None:
+            return {}
+        return {
+            "/follow": plan(self._reader.follow), "/mute": plan(self._reader.mute),
+            "/rate": plan(self._reader.rate), "/settings": plan(self._reader.settings)}
+
+    def _build_handlers(self) -> dict[str, Handler]:
+        def _text(render: Callable[[str], Awaitable[str]]) -> Handler:
+            async def _run(arg: str, _context: RequestContext) -> CommandPlan:
+                return CommandPlan([await render(arg)])
+            return _run
+
+        def _plan(render: Callable[[str], Awaitable[CommandPlan]]) -> Handler:
+            async def _run(arg: str, _context: RequestContext) -> CommandPlan:
+                return await render(arg)
+            return _run
+
+        return {
+            "/start": _plan(self._cmd_start),
+            "/help": _text(self._help_text),
+            "/add": _plan(self._cmd_add),
+            "/ask": self._cmd_ask,
+            "/web": self._assistant.ask_web,
+            "/new": _plan(lambda _arg: self._assistant.start_over()),
+            "/today": _plan(self._browser.today),
+            "/story": _plan(self._browser.story),
+            "/line": _plan(self._browser.storyline),
+            "/find": _plan(self._browser.find),
+            "/entry": _plan(self._browser.entry),
+            "/split": _plan(self._browser.split),
+            "/weekly": _plan(lambda _arg: self._browser.weekly()),
+            "/digest": _plan(self._cmd_digest),
+            "/entity": _plan(self._cmd_entity),
+            "/sources": _plan(self._cmd_sources),
+            "/quota": _plan(lambda _arg: self._status.quota()),
+            "/status": _plan(self._status.status),
+            **self._preference_handlers(_plan),
+        }
 
     async def dispatch(self, raw_text: str) -> list[str]:
-        """Route command or bare URL to handler and return HTML-escaped message chunks."""
-        plan = await self.dispatch_with_hook(raw_text)
-        if plan.hold_lock is not None and plan.hold_lock.locked():
-            plan.hold_lock.release()
-        return plan.chunks
+        """Run a message and return only its HTML-escaped message chunks."""
+        return (await self.dispatch_plan(raw_text)).chunks
 
-    async def dispatch_with_hook(self, raw_text: str) -> CommandPlan:
-        """Route command and return chunks plus optional post-send/progress callbacks."""
+    @staticmethod
+    def _split(raw_text: str) -> tuple[str, str]:
+        """Split a message into command and argument; links and plain text count as commands too."""
         text = raw_text.strip()
-        if not text:
-            return CommandPlan([self._help_text()])
-
         if _URL_PREFIX_RE.match(text):
-            parts = text.split(maxsplit=1)
-            topic = _coerce_topic(parts[1] if len(parts) > 1 else None)
-            return CommandPlan([await self._handle_add(parts[0], topic)])
-
+            return "/add", text
         if not text.startswith("/"):
-            return CommandPlan([self._help_text()])
+            return ("/ask", text) if text else ("/help", "")
+        first, _, rest = text.partition(" ")
+        return first.split("@", 1)[0].lower(), rest.strip()
 
-        cmd_token, _, rest = text.partition(" ")
-        cmd = cmd_token.split("@", 1)[0].lower()
-        arg = rest.strip()
-
-        if cmd in {"/start", "/help"}:
-            return CommandPlan([self._help_text()])
-        if cmd == "/add":
-            return CommandPlan([await self._cmd_add(arg)])
-        if cmd == "/ask":
-            ans, _ = await answer_question(
-                llm_client=self._llm_client,
-                query_service=self._query_service,
-                rate_limiter=self._rate_limiter,
-                question=arg,
-                web_search=self._web_search,
-                web_mode=self._qa_web_mode,
-            )
-            return CommandPlan([ans])
-        if cmd == "/digest":
-            return await self._cmd_digest(arg)
-        if cmd == "/entity":
-            return CommandPlan(await self._cmd_entity(arg))
-        if cmd == "/sources":
-            return CommandPlan(await self._cmd_sources())
-        if cmd == "/quota":
-            return CommandPlan([await self._cmd_quota()])
-        if cmd == "/status":
-            return CommandPlan([await self._cmd_status()])
-        return CommandPlan([f"未知指令 <code>{html.escape(cmd, quote=True)}</code>，发送 /help 查看用法。"])
-
-    def _help_text(self) -> str:
+    @classmethod
+    def is_slow(cls, raw_text: str) -> bool:
+        """True for requests that call a model or fetch a page and therefore must not block others."""
+        command, arg = cls._split(raw_text)
         return (
-            "<b>Intel Hub 指令手册</b>\n"
-            "• 直接发送 <code>https://...</code> 或 <code>/add &lt;url&gt; [headlines|politics|finance|tech_ai]</code>：立即抓取入库\n"
-            "• <code>/ask &lt;问题&gt;</code> · <code>/ask #&lt;id&gt;</code> · <code>/ask E1</code> · <code>/ask M1</code>："
-            "本地档案与实时联网问答，支持早晚报条目追问\n"
-            "• <code>/digest</code> · <code>/digest am|pm</code> · <code>/digest text [am|pm]</code> · "
-            "<code>/digest &lt;headlines|politics|finance|tech_ai&gt;</code>：最新简报、纯文本存档或主题过滤\n"
-            "• <code>/digest run [am|pm]</code>：手动触发早报（07:15）或晚报（20:00）\n"
-            "• <code>/entity &lt;id&gt; [days]</code> · <code>/sources</code> · <code>/quota</code> · <code>/status</code>："
-            "实体时间线与系统状态"
+            command in {"/ask", "/web", "/add"}
+            or (command == "/digest" and arg.lower().split()[:1] == ["run"])
+            or (command == "/sources" and SourceCommands.is_slow(arg)))
+
+    async def dispatch_plan(self, raw_text: str, context: RequestContext | None = None) -> CommandPlan:
+        """Run a typed message or a pressed button."""
+        command, arg = self._split(raw_text)
+        handler = self._handlers.get(command)
+        if handler is None:
+            return CommandPlan([f"未知指令 <code>{html.escape(command, quote=True)}</code>，发送 /help 查看用法。"])
+        return await handler(arg, context or RequestContext())
+
+    async def _cmd_start(self, arg: str) -> CommandPlan:
+        """Open what a link in the HTML edition points to, or say hello."""
+        link = _START_LINK_RE.match(arg)
+        if link is None:
+            return CommandPlan([await self._help_text("")])
+        run_key, day, code = link.groups()
+        if code:
+            return await self._browser.story(f"{day} {code}")
+        digest = await self._digest_repo.get_digest(run_key)
+        return await self._saved_digest_plan(digest, topic_filter=None) if digest else CommandPlan(["那一期没有找到。"])
+
+    async def _help_text(self, _arg: str) -> str:
+        return (
+            "<b>直接打字提问就行</b>\n"
+            "例如“昨天英伟达怎么了”。接着问“那对股价呢”，我会接上文；回复某条消息，就是追问那条消息。\n\n"
+            "<b>看</b>\n"
+            "/today 最新简报，点编号看详情\n"
+            "/find 找旧闻，例如 <code>/find 上周 关税</code>\n"
+            "/weekly 最新周报\n\n"
+            "<b>问某一条</b>\n"
+            "<code>E6 影响谁</code> 问最新一期；<code>12-18 晚 E6</code> 问那一期\n\n"
+            "<b>按你的口味</b>\n"
+            "<code>/follow 英伟达</code> 往前排，<code>/mute 7天 加密货币</code> 先别给我看\n"
+            "/settings 查看和撤销关注、少看、评分，开关突发提醒\n\n"
+            "<b>管理</b>\n"
+            "直接发链接就会收进档案\n"
+            "/sources 信源状态，添加、停用、测试\n"
+            "/status 状态 · /quota 用量\n"
+            "/new 换个话题 · /cancel 停止正在处理的请求\n\n"
+            "<b>其他</b>\n"
+            "<code>/digest am|pm</code> 重发早报或晚报，<code>/digest run am|pm</code> 现在生成一份\n"
+            "<code>/entity NVDA 30</code> 某个公司或人物近 30 天的动态"
         )
 
-    async def _cmd_add(self, arg: str) -> str:
+    async def _cmd_ask(self, arg: str, context: RequestContext) -> CommandPlan:
+        return await self._assistant.ask(arg, context)
+
+    async def _cmd_add(self, arg: str) -> CommandPlan:
         parts = arg.split()
         if not parts:
-            return "用法：<code>/add &lt;url&gt; [headlines|politics|finance|tech_ai|general]</code>"
-        return await self._handle_add(parts[0], _coerce_topic(parts[1] if len(parts) > 1 else None))
+            return CommandPlan([f"用法：<code>/add &lt;url&gt; [{topics_enum()}]</code>"])
+        text = await self._handle_add(parts[0], _coerce_topic(parts[1] if len(parts) > 1 else None))
+        offer = self._sources is not None and safe_http_url(parts[0]) is not None
+        return CommandPlan([text], buttons=[[subscribe_button(parts[0])]] if offer else [])
 
     async def _handle_add(self, url: str, topic: TopicType) -> str:
         if safe_http_url(url) is None:
@@ -214,12 +269,12 @@ class BotCommands:
         if cleaned in {"am", "morning", "pm", "evening"}:
             suffix = "-am" if cleaned in {"am", "morning"} else "-pm"
             latest = await self._latest_saved_by_suffix(suffix)
-            return self._saved_digest_plan(latest, topic_filter=None)
-        topic_filter = cleaned if cleaned in VALID_TOPICS else None
+            return await self._saved_digest_plan(latest, topic_filter=None)
+        topic_filter = cleaned if cleaned in ACTIVE_TOPICS else None
         if cleaned and topic_filter is None:
             return CommandPlan([_DIGEST_USAGE])
         latest = await self._query_service.get_latest_digest()
-        return self._saved_digest_plan(latest, topic_filter=topic_filter)
+        return await self._saved_digest_plan(latest, topic_filter=topic_filter)
 
     async def _latest_saved_by_suffix(self, suffix: str) -> dict[str, Any] | None:
         lister = getattr(self._digest_repo, "list_recent_digests", None)
@@ -235,74 +290,20 @@ class BotCommands:
         unsent = getattr(self._digest_repo, "get_latest_unsent_digest", None)
         return await unsent(suffix) if unsent is not None else None
 
-    async def _run_digest_edition(self, edition: str) -> CommandPlan:
-        suffix = f"-{edition}"
-        await self._digest_lock.acquire()
-        try:
-            pending = await self._digest_repo.get_latest_unsent_digest(suffix)
-            target = str(pending["uk_date"]) if pending else ms_to_uk_date(now_utc_ms())
-            common = dict(llm_client=self._llm_client, intel_repo=self._intel_repo, digest_repo=self._digest_repo,
-                          markdown_archive=self._markdown_archive, story_repo=self._story_repo,
-                          web_search=self._web_search, digest_min_score=self._digest_min_score, uk_date=target,
-                          html_briefing_enabled=self._pipeline_config.html_briefing_enabled,
-                          html_embed_fonts=self._pipeline_config.html_embed_fonts, html_bilingual_enabled=self._pipeline_config.html_bilingual_enabled,
-                          fonts_dir=self._fonts_dir, raw_repo=self._raw_repo)
-            if edition == "am":
-                res = await run_morning_brief(**common, window_hours=self._pipeline_config.morning_window_hours,
-                                              tavily_budget=self._pipeline_config.morning_tavily_budget,
-                                              max_total_stories=self._pipeline_config.morning_max_total_stories,
-                                              exclude_source_ids=self._digest_excluded_source_ids)
-            else:
-                res = await run_daily_digest(**common, tavily_budget=self._pipeline_config.evening_tavily_budget,
-                                             html_evening_images_enabled=self._pipeline_config.html_evening_images_enabled,
-                                             html_evening_max_photos=self._pipeline_config.html_evening_max_photos,
-                                             min_per_topic=self._pipeline_config.evening_stories_per_topic_min,
-                                             max_per_topic=self._pipeline_config.evening_stories_per_topic_max,
-                                             max_total_stories=self._pipeline_config.evening_max_total_stories, brief_max_per_topic=self._pipeline_config.evening_brief_per_topic_max, deep_max_total=self._pipeline_config.evening_deep_max_total,
-                                             candidate_max_age_hours=self._pipeline_config.evening_candidate_max_age_hours,
-                                             concurrency=self._pipeline_config.evening_concurrency,
-                                             candidate_pool_per_topic=self._pipeline_config.evening_candidate_pool_per_topic, source_soft_cap=self._pipeline_config.evening_source_soft_cap,
-                                             exclude_source_ids=self._digest_excluded_source_ids)
-        except BaseException:
-            self._digest_lock.release()
-            raise
-        if edition == "pm":
-            await alert_brief_fallback(self._ops, res)
-        elif res.get("planner_fallback") and self._ops is not None:
-            await self._ops.send(
-                f"Morning brief {res.get('uk_date')} planner fallback: deterministic plan used",
-                severity="WARN",
-                alert_key=f"morning_plan_fallback_{res.get('uk_date')}",
-            )
-        chunks = res.get("telegram_chunks") or []
-        html_path = res.get("html_archive_path")
-        if res.get("status") in {"synthesized", "synthesized_pending_send", "empty"} and (chunks or html_path):
-            uk_date = str(res["uk_date"])
-
-            async def _mark_chunk(sent_count: int) -> None:
-                await self._digest_repo.update_digest_progress(uk_date, sent_count)
-
-            async def _mark_doc() -> None:
-                await self._digest_repo.mark_digest_doc_sent(uk_date)
-
-            async def _mark_sent() -> None:
-                if html_path:
-                    await self._digest_repo.mark_digest_sent(
-                        uk_date, now_utc_ms(), len(chunks), doc_sent=True)
-                else:
-                    await self._digest_repo.mark_digest_sent(uk_date, now_utc_ms(), len(chunks))
-
-            return CommandPlan(chunks, _mark_sent,
-                               start_at=min(int(res.get("sent_chunks") or 0), len(chunks)),
-                               on_chunk_sent=_mark_chunk, hold_lock=self._digest_lock,
-                               html_path=html_path, doc_filename=f"intel-hub-{uk_date}.html",
-                               doc_already_sent=bool(res.get("telegram_doc_sent")),
-                               on_doc_sent=_mark_doc if html_path else None)
-        self._digest_lock.release()
+    async def _run_digest_edition(self, edition: Edition) -> CommandPlan:
+        """Produce a briefing now; the service delivers it, so only the outcome is reported here."""
+        if self._briefings is None:
+            return CommandPlan(["当前实例未启用简报服务。"])
+        if self._briefings.busy:
+            return CommandPlan(["已有一份简报正在生成，完成后会自动发给你。"])
+        res = await self._briefings.run_manual(edition)
+        if res.get("telegram_sent") is False:
+            hint = "请稍后重新运行。" if res.get("preview") else "系统会自动重试发送。"
+            return CommandPlan([f"⚠️ 简报已生成，但发送失败。{hint}"])
         if res.get("status") == "already_sent":
-            latest = await self._query_service.get_latest_digest(str(res["uk_date"]))
-            return self._saved_digest_plan(latest, topic_filter=None)
-        return CommandPlan(["今日日报暂未生成内容。"])
+            return await self._saved_digest_plan(
+                await self._query_service.get_latest_digest(str(res["uk_date"])), topic_filter=None)
+        return CommandPlan([])
 
     @staticmethod
     def _existing_html_path(digest: dict[str, Any] | None) -> str | None:
@@ -314,7 +315,9 @@ class BotCommands:
         except OSError:
             return None
 
-    def _saved_digest_plan(self, digest: dict[str, Any] | None, *, topic_filter: str | None) -> CommandPlan:
+    async def _saved_digest_plan(
+        self, digest: dict[str, Any] | None, *, topic_filter: str | None
+    ) -> CommandPlan:
         html_path = None if topic_filter else self._existing_html_path(digest)
         if not digest or html_path is None:
             return CommandPlan(self._render_saved_digest(digest, topic_filter=topic_filter))
@@ -324,7 +327,7 @@ class BotCommands:
             "<i>📎 完整排版与图表见下方离线网页附件 · 发送 /digest text 查看纯文本</i>")
         return CommandPlan(
             [header], html_path=html_path, doc_filename=f"intel-hub-{uk_date}.html",
-            doc_already_sent=False)
+            buttons=story_buttons(await self._query_service.list_issue_stories(uk_date)))
 
     def _render_saved_digest(self, digest: dict[str, Any] | None, *, topic_filter: str | None) -> list[str]:
         if not digest:
@@ -348,18 +351,19 @@ class BotCommands:
         header = f"<b>Intel Hub 日报存档 · {html.escape(uk_date)}</b>"
         return split_telegram_html(blocks, header=header, max_chars=3800)
 
-    async def _cmd_entity(self, arg: str) -> list[str]:
+    async def _cmd_entity(self, arg: str) -> CommandPlan:
         parts = arg.split()
         if not parts:
-            return ["用法：<code>/entity &lt;实体或Ticker&gt; [days]</code>"]
-        entity_id = parts[0]
+            return CommandPlan(["用法：<code>/entity &lt;实体或Ticker&gt; [days]</code>"])
         days = 30
-        if len(parts) > 1 and parts[1].isdigit():
-            days = max(1, min(180, int(parts[1])))
+        if len(parts) > 1 and parts[-1].isdigit():
+            days = max(1, min(180, int(parts.pop())))
+        entity_id = " ".join(parts)
 
         timeline = await self._query_service.get_entity_timeline(entity_id, days=days, min_score=1, limit=10)
         if not timeline or not timeline.get("entries"):
-            return [f"近 {days} 天内未找到实体 <code>{html.escape(entity_id, quote=True)}</code> 的高信号记录。"]
+            return CommandPlan(
+                [f"近 {days} 天内未找到实体 <code>{html.escape(entity_id, quote=True)}</code> 的高信号记录。"])
 
         cid = html.escape(str(timeline["canonical_id"]), quote=True)
         breakdown = timeline.get("stance_breakdown") or {}
@@ -371,81 +375,9 @@ class BotCommands:
             stance = html.escape(str(entry.get("stance") or "INFO"), quote=True)
             score = int(entry.get("importance_score") or 0)
             lines.append(f"• [{stance} {score}/10] {link} ({pub})")
-        return split_telegram_html(lines, max_chars=3800)
+        return CommandPlan(split_telegram_html(lines, max_chars=3800))
 
-    async def _cmd_sources(self) -> list[str]:
-        records = await self._raw_repo.list_health()
-        if not records:
-            return ["暂无信源运行记录。"]
-        now_ms = now_utc_ms()
-
-        def _rank(r: Any) -> tuple[int, str]:
-            in_cooldown = bool(r.cooldown_until_ms and now_ms < r.cooldown_until_ms)
-            if in_cooldown:
-                return 0, r.source_id
-            if r.consecutive_failures > 0:
-                return 1, r.source_id
-            return 2, r.source_id
-
-        lines = ["<b>信源健康状态</b>", ""]
-        for r in sorted(records, key=_rank):
-            if r.cooldown_until_ms and now_ms < r.cooldown_until_ms:
-                state = f"🟠 冷却中 ({html.escape(ms_to_iso_uk(r.cooldown_until_ms))})"
-            elif r.consecutive_failures > 0:
-                state = f"🟡 异常 x{r.consecutive_failures}"
-            else:
-                state = "🟢 正常"
-            last_ok = ms_to_iso_uk(r.last_success_at_ms) if r.last_success_at_ms else "未成功"
-            entry = (
-                f"• <code>{html.escape(r.source_id, quote=True)}</code> ({html.escape(r.source_type)}) {state}\n"
-                f"  累计入库: {r.items_ingested_total} · 最近成功: {html.escape(last_ok)}"
-            )
-            if (r.consecutive_failures > 0 or (r.cooldown_until_ms and now_ms < r.cooldown_until_ms)) and r.last_error:
-                entry += f"\n  原因: <code>{html.escape(r.last_error[:120], quote=True)}</code>"
-            lines.append(entry)
-        return split_telegram_html(lines, max_chars=3800)
-
-    async def _cmd_quota(self) -> str:
-        snap = await self._rate_limiter.get_quota_snapshot()
-        lines = [
-            f"<b>LLM 配额状态 ({html.escape(str(snap['state']))})</b>",
-            f"• UTC 日期：<code>{html.escape(str(snap['utc_date']))}</code> (UK: <code>{html.escape(str(snap['uk_date']))}</code>)",
-            f"• 请求数：{snap['requests_used']} / {snap['daily_request_budget']} "
-            f"(通用剩余 {snap['general_remaining_requests']} · 预留剩余 {snap['reserved_remaining_requests']})",
-            f"• Token：{snap['tokens_used']:,} / {snap['daily_token_budget']:,} "
-            f"(通用剩余 {snap['general_remaining_tokens']:,})",
-            f"• 80% 通用暂停：<code>{snap['general_paused']}</code> · 冷却：{snap['cooldown_remaining_sec']}s",
-        ]
-        if self._web_search is not None and getattr(self._web_search, "enabled", False):
-            try:
-                ws = await self._web_search.get_usage_snapshot()
-            except Exception as exc:  # noqa: BLE001 - quota view must never fail the whole command
-                logger.warning("/quota Tavily snapshot unavailable: %s", type(exc).__name__)
-                lines.append("• Tavily 联网：计数暂不可用（可继续使用 LLM 配额）")
-            else:
-                key_parts = [
-                    f"{html.escape(str(k['label']))} {k['used']}/{k['limit']}"
-                    + (" (已满)" if k.get("exhausted") else "")
-                    + (" (无效)" if k.get("invalid") else "")
-                    for k in ws.get("keys") or []
-                ]
-                lines.append(
-                    f"• Tavily 联网 ({html.escape(str(ws['month']))})：{' · '.join(key_parts)} "
-                    f"（合计 {ws['total_used']}/{ws['total_limit']} · 模式 <code>{html.escape(self._qa_web_mode)}</code>）"
-                )
-        return "\n".join(lines)
-
-    async def _cmd_status(self) -> str:
-        counts = await self._raw_repo.count_by_status()
-        db_bytes = await self._db.db_size_bytes() if self._db else 0
-        db_mb = db_bytes / (1024.0 * 1024.0)
-        latest = await self._query_service.get_latest_digest()
-        last_digest = f"{latest['uk_date']} ({latest.get('status')})" if latest else "无"
-        return (
-            "<b>Intel Hub 系统状态</b>\n"
-            f"• 队列：PENDING={counts.get('PENDING', 0)} · TRIAGED={counts.get('TRIAGED', 0)} · "
-            f"EXTRACTED={counts.get('EXTRACTED', 0)} · REJECTED={counts.get('REJECTED', 0)} · "
-            f"FAILED={counts.get('FAILED', 0)}\n"
-            f"• SQLite 体积：<code>{db_mb:.2f} MiB</code>\n"
-            f"• 最新日报：<code>{html.escape(last_digest, quote=True)}</code>"
-        )
+    async def _cmd_sources(self, arg: str) -> CommandPlan:
+        if self._sources is None:
+            return CommandPlan(["当前实例未启用信源管理。"])
+        return await self._sources.run(arg)

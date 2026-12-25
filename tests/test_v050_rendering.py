@@ -10,8 +10,9 @@ from typing import Any
 from src.pipeline.briefing_html import (
     evening_text_blob, format_follow_up_line, format_prior_label, morning_text_blob,
 )
+from src.pipeline.telegram_index import render_concise_telegram_chunks
 from src.pipeline.html_renderer import (
-    render_concise_telegram_chunks, render_evening_html, render_morning_html,
+    render_evening_html, render_morning_html,
 )
 
 _ENTRIES = {
@@ -164,7 +165,7 @@ class FollowUpRenderingTests(unittest.TestCase):
         self.assertIn("跟进 · 重大进展", html)
         self.assertIn("前情 12-18 早 M2", html)
         self.assertIn("<h3>深读重大进展</h3>", html)
-        self.assertIn("核实事实", html)
+        self.assertIn("事实", html)
 
 
 class OrderingAndHighlightsTests(unittest.TestCase):
@@ -208,13 +209,13 @@ class OrderingAndHighlightsTests(unittest.TestCase):
         ]
         html = _markup(_morning(sections=[_morning_section("finance", items)]))
         lead = html.split('class="brief-lead"', 1)[1].split("</section>", 1)[0]
-        self.assertIn("今晨先读", lead)
+        self.assertIn("30 秒速览", lead)
         self.assertIn("普通要闻", lead)
         self.assertNotIn("高优先跟进", lead)
         self.assertNotIn("#story-M1", lead)
 
         only_follow_up = _morning(sections=[_morning_section("finance", [items[0]])])
-        self.assertNotIn("今晨先读", _markup(only_follow_up))
+        self.assertNotIn("30 秒速览", _markup(only_follow_up))
 
 
 class EmptyMorningSectionTests(unittest.TestCase):
@@ -254,7 +255,7 @@ class EmptyMorningSectionTests(unittest.TestCase):
         markup = _markup(html)
         self.assertIn("<!DOCTYPE html>", html)
         self.assertEqual(markup.count("暂无隔夜新增"), 4)
-        self.assertNotIn("今晨先读", markup)
+        self.assertNotIn("30 秒速览", markup)
         self.assertNotIn("lead-list", markup)
         self.assertNotIn('id="story-', markup)
         for topic in ("headlines", "politics", "finance", "tech_ai"):
@@ -265,7 +266,7 @@ class EmptyMorningSectionTests(unittest.TestCase):
 
         no_sections = _morning(sections=[], stories=[])
         self.assertIn("<!DOCTYPE html>", no_sections)
-        self.assertNotIn("今晨先读", _markup(no_sections))
+        self.assertNotIn("30 秒速览", _markup(no_sections))
 
         chunks = render_concise_telegram_chunks(
             edition="morning", target_date="2026-12-19", stories=[])

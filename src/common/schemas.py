@@ -8,15 +8,9 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from src.common.topics import TOPIC_FALLBACK, TopicType
 from src.common.visual_schemas import EveningVisualBlocks
 
-ACTIVE_TOPICS: tuple[str, ...] = ("headlines", "politics", "finance", "tech_ai")
-# Retired topics (general / career / uk_life) were removed in v0.2.2: they could never
-# reach a brief because only ACTIVE_TOPICS are rendered, so items leaked as permanent
-# unassigned rows. Anything outside EXTRA topics falls back to TOPIC_FALLBACK.
-TOPIC_FALLBACK = "headlines"
-VALID_TOPICS: frozenset[str] = frozenset(ACTIVE_TOPICS)
-TopicType = Literal["headlines", "politics", "finance", "tech_ai"]
 RawStatus = Literal["PENDING", "TRIAGED", "EXTRACTED", "REJECTED", "FAILED"]
 StanceType = Literal["BULLISH", "BEARISH", "NEUTRAL", "MIXED", "INFO"]
 EntityType = Literal["TICKER", "COMPANY", "MACRO", "TECH", "TOPIC"]
@@ -95,6 +89,12 @@ class TriageResult(BaseModel):
     reason: str = Field(..., min_length=1, max_length=400)
 
 
+class TriageBatchResult(BaseModel):
+    """Answer for several items at once; each entry is validated on its own."""
+
+    items: list[Any] = Field(default_factory=list)
+
+
 class EntityExtraction(BaseModel):
     """Candidate entity emitted by Stage 2 extraction."""
 
@@ -127,23 +127,6 @@ class MapChunkResult(BaseModel):
     entities: list[EntityExtraction] = Field(default_factory=list, max_length=15)
     catalysts: list[str] = Field(default_factory=list, max_length=8)
     quotes: list[str] = Field(default_factory=list, max_length=5)
-
-
-class DigestStory(BaseModel):
-    """Single cross-source story cluster inside Stage 3 topic synthesis."""
-
-    headline: str = Field(..., min_length=1, max_length=160)
-    consensus: str = Field(..., min_length=1, max_length=1200)
-    controversy: str = Field(default="", max_length=1200)
-    leads: str = Field(default="", max_length=1200)
-    entry_ids: list[int] = Field(default_factory=list)
-
-
-class DigestTopicSynthesis(BaseModel):
-    """Stage 3 per-topic synthesis JSON."""
-
-    topic: TopicType
-    stories: list[DigestStory] = Field(default_factory=list, max_length=15)
 
 
 class MorningItem(BaseModel):
@@ -267,6 +250,12 @@ class EveningSelectionPlan(BaseModel):
     """Stage 3A evening story selection and Tavily query planning output."""
 
     stories: list[EveningStoryPlanItem] = Field(default_factory=list, max_length=30)
+    quiet_reason: str = Field(default="", max_length=300)
+
+    @field_validator("quiet_reason", mode="before")
+    @classmethod
+    def _truncate_quiet_reason(cls, value: Any) -> Any:
+        return "" if value is None else value[:300] if isinstance(value, str) else value
 
 
 class EveningStoryDossier(BaseModel):
@@ -288,26 +277,47 @@ class BriefStorySummary(BaseModel):
     brief: str = Field(..., min_length=1, max_length=900)  # prompt 要求 <=5 句；900 为宽松上限，不做截断
 
 
-class WeeklyTrajectoryItem(BaseModel):
-    """One multi-day story trajectory threaded across the week."""
+class WeeklyChange(BaseModel):
+    """One thing that is different from a week ago."""
 
-    storyline_key: str = Field(..., min_length=1, max_length=80)
+    text: str = Field(..., min_length=1, max_length=400)
+    sources: list[str] = Field(default_factory=list, max_length=6)
+
+
+class WeeklyThread(BaseModel):
+    """One of the week's main lines, told across several days."""
+
     topic: TopicType
-    title: str = Field(..., min_length=1, max_length=160)
-    timeline_zh: str = Field(..., min_length=1, max_length=2500)
-    current_state_zh: str = Field(..., min_length=1, max_length=1000)
-    watch_next_zh: str = Field(default="", max_length=800)
+    title: str = Field(..., min_length=1, max_length=120)
+    story: str = Field(..., min_length=1, max_length=2500)
+    judgement: str = Field(default="", max_length=500)
+    sources: list[str] = Field(default_factory=list, max_length=8)
 
 
-class WeeklyMetaResult(BaseModel):
-    """Stage 4 Sunday weekly trajectory meta-review output (backward-compatible fields)."""
+class WeeklyCheck(BaseModel):
+    """What became of something the previous review said."""
+
+    statement: str = Field(..., max_length=8)
+    verdict: Literal["right", "wrong", "open"] = "open"
+    note: str = Field(default="", max_length=400)
+    sources: list[str] = Field(default_factory=list, max_length=6)
+
+
+class WeeklyOutlook(BaseModel):
+    """Something to watch next week, worded so that it can be checked afterwards."""
+
+    text: str = Field(..., min_length=1, max_length=300)
+    by: str = Field(default="", max_length=40)
+
+
+class WeeklyReview(BaseModel):
+    """The weekly review: what changed, three main lines, last week's mistakes and what to watch."""
 
     headline: str = Field(..., min_length=1, max_length=200)
-    trajectories: list[WeeklyTrajectoryItem] = Field(default_factory=list, max_length=10)
-    narrative_shifts: list[str] = Field(default_factory=list, max_length=10)
-    recurring_signals: list[str] = Field(default_factory=list, max_length=10)
-    source_quality_notes: list[str] = Field(default_factory=list, max_length=10)
-    summary_markdown: str = Field(..., min_length=1, max_length=12000)
+    changed: list[WeeklyChange] = Field(default_factory=list, max_length=8)
+    threads: list[WeeklyThread] = Field(default_factory=list, max_length=6)
+    checks: list[WeeklyCheck] = Field(default_factory=list, max_length=20)
+    outlook: list[WeeklyOutlook] = Field(default_factory=list, max_length=8)
 
 
 class QaCitation(BaseModel):
@@ -342,6 +352,13 @@ class QaAnswerResult(BaseModel):
     answer_zh: str = Field(..., min_length=1, max_length=12000)
     citations: list[QaCitation] = Field(default_factory=list, max_length=8)
     web_citations: list[WebCitation] = Field(default_factory=list, max_length=5)
+    enough_evidence: bool = True
+    missing_zh: str = Field(default="", max_length=600)
+
+    @field_validator("missing_zh", mode="before")
+    @classmethod
+    def _truncate_missing(cls, value: Any) -> Any:
+        return "" if value is None else value[:600] if isinstance(value, str) else value
 
     @model_validator(mode="before")
     @classmethod

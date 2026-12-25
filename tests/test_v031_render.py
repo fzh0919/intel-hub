@@ -7,13 +7,15 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from src.pipeline.html_options import HtmlOptions
 from src.common.schemas import (
     BriefStorySummary, EveningSelectionPlan, EveningStoryDossier, EveningStoryPlanItem,
 )
 from src.pipeline.briefing_prompts import build_brief_story_prompts
 from src.pipeline.digest_synthesizer import run_daily_digest
 from src.pipeline.evening_briefs import brief_one, run_briefs
-from src.pipeline.html_renderer import render_concise_telegram_chunks, render_evening_html, render_morning_html
+from src.pipeline.telegram_index import render_concise_telegram_chunks
+from src.pipeline.html_renderer import render_evening_html, render_morning_html
 from src.pipeline.html_styles import EDITORIAL_CSS
 from src.pipeline.llm_client import TransientLLMError
 from src.pipeline.photo_curator import select_photo_target_codes
@@ -88,7 +90,7 @@ class BriefRenderTests(unittest.TestCase):
 
     def test_css_uses_real_vars_and_brief_rules(self) -> None:
         for marker in (".brief-group-head{", ".brief-group-head + .brief-story{border-top:0}",
-                       ".brief-story{", ".brief-story h3{", ".brief-story .kicker-topic{",
+                       ".brief-story{", ".brief-story h3{",
                        ".kicker-brief{", ".rail-link.is-brief{", "var(--ink-3)", "var(--rule-strong)"):
             self.assertIn(marker, EDITORIAL_CSS)
         self.assertNotIn("--muted", EDITORIAL_CSS)
@@ -271,8 +273,7 @@ class WebSearchNoneTests(unittest.IsolatedAsyncioTestCase):
                 llm_client=_DigestLLM(), intel_repo=_FakeIntelRepo(by_topic),
                 digest_repo=_FakeDigestRepo(), markdown_archive=archive, story_repo=story_repo,
                 web_search=None, uk_date="2026-12-09", now_ms=NOW_MS, min_per_topic=1,
-                html_briefing_enabled=True, html_embed_fonts=False,
-                html_evening_images_enabled=True, html_evening_max_photos=6)
+                options=HtmlOptions(embed_fonts=False, images=True, max_photos=6))
         self.assertEqual(result["status"], "synthesized")
         self.assertTrue(story_repo.replace_calls)
         stories = story_repo.replace_calls[-1]["stories"]
