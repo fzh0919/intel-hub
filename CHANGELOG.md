@@ -4,8 +4,6 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
-## [0.9.2] - 2026-12-25
-
 ### Fixed
 
 - The number check still removed true statements when a source spelled a number out in several words: `one and a half million`, `five hundred thousand`, `two and a half percent`, `one hundred and twenty-five basis points`.
