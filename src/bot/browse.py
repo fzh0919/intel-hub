@@ -11,6 +11,7 @@ from src.common.date_window import find_date_window
 from src.common.schemas import ACTIVE_TOPICS, VALID_TOPICS
 from src.common.story_ref import parse_story_ref
 from src.common.time_utils import ms_to_uk_dt, now_utc_ms
+from src.pipeline.evidence import evidence_labels
 from src.pipeline.digest_synthesizer import TOPIC_LABELS, format_html_link, split_telegram_html
 
 _PAGE_SIZE = 6
@@ -95,6 +96,8 @@ class Browser:
             self._sources(story),
         ]
         reference = f"{story['uk_date']} {story['story_code']}"
+        evidence = evidence_labels(story)[0]
+        place += f" · {evidence}" if evidence else ""
         return CommandPlan(
             split_telegram_html(blocks, header=f"<i>{html.escape(place)}</i>"),
             buttons=[[Button("问最新进展", f"/ask {reference}"), Button("回到列表", "/today")]])

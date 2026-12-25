@@ -13,7 +13,8 @@ from src.common.schemas import (
 from src.pipeline.briefing_prompts import build_brief_story_prompts
 from src.pipeline.digest_synthesizer import run_daily_digest
 from src.pipeline.evening_briefs import brief_one, run_briefs
-from src.pipeline.html_renderer import render_concise_telegram_chunks, render_evening_html, render_morning_html
+from src.pipeline.telegram_index import render_concise_telegram_chunks
+from src.pipeline.html_renderer import render_evening_html, render_morning_html
 from src.pipeline.html_styles import EDITORIAL_CSS
 from src.pipeline.llm_client import TransientLLMError
 from src.pipeline.photo_curator import select_photo_target_codes

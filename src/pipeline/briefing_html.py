@@ -20,16 +20,16 @@ from src.pipeline.html_blocks import safe_http_url
 from src.pipeline.html_i18n import format_prior_labels
 from src.pipeline.html_renderer import (
     format_cn_masthead_date,
-    render_concise_telegram_chunks,
     render_evening_html,
     render_morning_html,
 )
+from src.pipeline.telegram_index import render_concise_telegram_chunks
 from src.pipeline.html_translator import translate_evening_stories, translate_morning_sections
 
 logger = logging.getLogger(__name__)
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
-_UI_SUBSET_TEXT = "跟进 重大进展 前情 暂无隔夜新增 早 晚 ↻"
+_UI_SUBSET_TEXT = "跟进 重大进展 前情 暂无隔夜新增 早 晚 ↻ 事实 多源印证（家） 单一来源 仅社区讨论 未复核 数字未能核对"
 TOPIC_LABELS: dict[str, str] = {
     "headlines": "全球头条", "politics": "美英欧中政治",
     "finance": "金融与宏观", "tech_ai": "AI 与互联网",
@@ -265,7 +265,7 @@ async def render_morning_issue(
         html_path = archive.write_html(run_key, html_doc)
         chunks = render_concise_telegram_chunks(
             edition="morning", target_date=target_date, stories=stories,
-            degraded_topics=degraded_topics)
+            degraded_topics=degraded_topics, entries_by_id=entries_by_id)
         return chunks, html_path
     except Exception as exc:  # HTML must never block intelligence delivery
         logger.warning("Morning HTML briefing failed; using full-text chunks: %s", type(exc).__name__)
@@ -307,7 +307,7 @@ async def render_evening_issue(
         html_path = archive.write_html(run_key, html_doc)
         chunks = render_concise_telegram_chunks(
             edition="evening", target_date=target_date, stories=stories,
-            degraded_topics=degraded_topics)
+            degraded_topics=degraded_topics, entries_by_id=entries_by_id)
         return chunks, html_path
     except Exception as exc:  # HTML must never block intelligence delivery
         logger.warning("Evening HTML briefing failed; using full-text chunks: %s", type(exc).__name__)

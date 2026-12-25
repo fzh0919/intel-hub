@@ -12,9 +12,9 @@ from src.common.schemas import EveningStoryDossier
 from src.common.visual_schemas import EveningVisualBlocks
 from src.pipeline.briefing_html import render_evening_issue, render_morning_issue
 from src.pipeline.font_subsetter import FALLBACK_FONT_CSS, build_embedded_font_css
+from src.pipeline.telegram_index import render_concise_telegram_chunks
 from src.pipeline.html_renderer import (
     format_cn_masthead_date,
-    render_concise_telegram_chunks,
     render_evening_html,
     render_morning_html,
 )

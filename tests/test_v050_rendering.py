@@ -10,8 +10,9 @@ from typing import Any
 from src.pipeline.briefing_html import (
     evening_text_blob, format_follow_up_line, format_prior_label, morning_text_blob,
 )
+from src.pipeline.telegram_index import render_concise_telegram_chunks
 from src.pipeline.html_renderer import (
-    render_concise_telegram_chunks, render_evening_html, render_morning_html,
+    render_evening_html, render_morning_html,
 )
 
 _ENTRIES = {
@@ -164,7 +165,7 @@ class FollowUpRenderingTests(unittest.TestCase):
         self.assertIn("跟进 · 重大进展", html)
         self.assertIn("前情 12-18 早 M2", html)
         self.assertIn("<h3>深读重大进展</h3>", html)
-        self.assertIn("核实事实", html)
+        self.assertIn("事实", html)
 
 
 class OrderingAndHighlightsTests(unittest.TestCase):

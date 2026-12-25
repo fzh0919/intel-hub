@@ -14,12 +14,9 @@ from src.common.schemas import (
     MorningPlanItem,
     MorningSectionSummary,
 )
+from src.pipeline.briefing_html import format_follow_up_line, format_prior_label
 from src.pipeline.llm_client import SchemaValidationError, TransientLLMError
-from src.pipeline.morning_digest import (
-    format_follow_up_line,
-    format_prior_label,
-    run_morning_brief,
-)
+from src.pipeline.morning_digest import run_morning_brief
 
 NOW_MS = 1_796_567_520_000
 CUTOFF_MS = NOW_MS - 3_600_000

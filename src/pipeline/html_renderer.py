@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Sequence
 from typing import Any
 
+from src.pipeline.evidence import evidence_labels
 from src.pipeline.html_blocks import (
     _as_int, _esc, _get, _render_figures, _render_positions, _render_primary,
     safe_http_url, source_label_from_url,
@@ -185,7 +185,7 @@ def _footer(story: dict[str, Any], entries_by_id: dict[int, dict[str, Any]], ask
             f'<button type="button" class="ask-inline" data-cmd="/ask {ask}">/ask {ask}</button></footer>')
 
 def _kicker(loc: Loc, display: str, ask: str, topic: str, upgraded: bool = False, is_brief: bool = False,
-            major_turn: bool = False, prior_ref: str = "") -> str:
+            major_turn: bool = False, prior_ref: str = "", evidence: tuple[str, str] = ("", "")) -> str:
     flag = f'<span class="kicker-flag">{loc.ui("· 早报追踪", "· Morning Follow-up")}</span>' if upgraded else ""
     brief_flag = f'<span class="kicker-brief">{loc.ui("简讯", "Brief")}</span>' if is_brief else ""
     major_flag = ""
@@ -195,12 +195,13 @@ def _kicker(loc: Loc, display: str, ask: str, topic: str, upgraded: bool = False
                       if prior_zh else "")
         major_flag = (f'<span class="kicker-flag kicker-major">'
                       f'{loc.ui("跟进 · 重大进展", "Follow-up · Major development")}</span>{prior_html}')
+    source_flag = f'<span class="kicker-brief kicker-evidence">{loc.ui(*evidence)}</span>' if evidence[0] else ""
     if loc.failed(ask):
-        flag, brief_flag, major_flag = (
-            loc.story_body(ask, part) for part in (flag, brief_flag, major_flag))
+        flag, brief_flag, major_flag, source_flag = (
+            loc.story_body(ask, part) for part in (flag, brief_flag, major_flag, source_flag))
     return (f'<div class="kicker"><button type="button" class="code-tap" data-cmd="/ask {ask}"'
             f'{loc.attr("title", f"点击复制 /ask {ask}", f"Copy /ask {ask}")}>{display}</button>'
-            f'<span class="kicker-topic">{_topic_label(loc, topic)}</span>{brief_flag}{flag}{major_flag}</div>'
+            f'<span class="kicker-topic">{_topic_label(loc, topic)}</span>{brief_flag}{flag}{major_flag}{source_flag}</div>'
             f'{loc.fallback_note(ask)}')
 
 def _topic_label(loc: Loc, topic: str) -> str:
@@ -242,7 +243,8 @@ def _render_brief_evening_story(story: dict[str, Any], entries_by_id: dict[int, 
     parts = [
         f'<article class="story brief-story" id="story-{ask}">',
         _kicker(loc, display, ask, _topic_of(story), bool(story.get("upgraded_from_morning")), is_brief=True,
-                major_turn=bool(story.get("major_turn")), prior_ref=_follow_up_ref(story)),
+                major_turn=bool(story.get("major_turn")), prior_ref=_follow_up_ref(story),
+                evidence=evidence_labels(story)),
         loc.story_body(ask, body),
         _footer(story, entries_by_id, ask, loc),
         "</article>",
@@ -268,7 +270,7 @@ def _render_evening_story(story: dict[str, Any], entries_by_id: dict[int, dict[s
         loc.deck(ask, deck),
         _render_story_photo(photo, loc, ask),
         _render_figures(blocks, en, bi),
-        prose("facts_text", "核实事实", "Verified Facts"),
+        prose("facts_text", "事实", "Facts"),
         _render_primary(blocks, en, bi),
         _render_positions(_get(blocks, "positions"), en.get("positions"), bi),
         prose("perspectives_text", "深层立场与冲突", "Perspectives & Friction"),
@@ -278,7 +280,8 @@ def _render_evening_story(story: dict[str, Any], entries_by_id: dict[int, dict[s
     parts = [
         f'<article class="story" id="story-{ask}">',
         _kicker(loc, display, ask, _topic_of(story), bool(story.get("upgraded_from_morning")),
-                major_turn=bool(story.get("major_turn")), prior_ref=_follow_up_ref(story)),
+                major_turn=bool(story.get("major_turn")), prior_ref=_follow_up_ref(story),
+                evidence=evidence_labels(story)),
         loc.story_body(ask, "".join(body)),
         _footer(story, entries_by_id, ask, loc),
         "</article>",
@@ -295,7 +298,7 @@ def _render_morning_story(item: dict[str, Any], topic: str,
     return "".join(part for part in (
         f'<article class="story morning-story" id="story-{ask}">',
         _kicker(loc, display, ask, topic, major_turn=bool(item.get("major_turn")),
-                prior_ref=_follow_up_ref(item)),
+                prior_ref=_follow_up_ref(item), evidence=evidence_labels(item)),
         loc.story_body(ask, body),
         _footer(item, entries_by_id, ask, loc),
         "</article>") if part)
@@ -471,78 +474,3 @@ def render_evening_html(*, run_key: str, target_date: str, stories: list[dict[st
         highlights=_highlights_html(flat, entries, "evening", loc), nav=_nav_html(counts, loc),
         rail=_rail_html(grouped, "evening", loc), main="".join(sections),
         colophon=loc.colophon(run_key, funnel_stats, total), font_css=font_css)
-
-def _split_block(block: str, max_chars: int) -> list[str]:
-    if len(block) <= max_chars:
-        return [block]
-    pieces: list[str] = []
-    current = ""
-    for line in block.split("\n"):
-        candidate = f"{current}\n{line}" if current else line
-        if len(candidate) <= max_chars:
-            current = candidate
-            continue
-        if current:
-            pieces.append(current)
-        while len(line) > max_chars:
-            pieces.append(line[:max_chars])
-            line = line[max_chars:]
-        current = line
-    if current:
-        pieces.append(current)
-    return pieces
-
-def _pack(blocks: list[str], header: str, max_chars: int) -> list[str]:
-    pages: list[str] = []
-    current = header
-    for block in blocks:
-        for piece in _split_block(block, max_chars):
-            candidate = f"{current}\n\n{piece}" if current else piece
-            if len(candidate) <= max_chars:
-                current = candidate
-                continue
-            if current:
-                pages.append(current)
-            current = piece
-    if current:
-        pages.append(current)
-    return pages
-
-def render_concise_telegram_chunks(*, edition: str, target_date: str, stories: list[dict[str, Any]],
-                                   degraded_topics: Sequence[str] = ()) -> list[str]:
-    """Build the concise Telegram index message (auto-splitting at 3800 chars)."""
-    label = "晨报速览" if edition == "morning" else "深度晚报"
-    when = "07:15 UK" if edition == "morning" else "20:00 UK"
-    header = f"<b>Intel Hub {label} · {_esc(target_date)} ({when})</b>"
-    blocks: list[str] = []
-    if degraded_topics:
-        names = "、".join(_esc(TOPIC_LABELS.get(topic, topic)) for topic in degraded_topics)
-        blocks.append(f"<i>⚠️ 以下板块为降级摘要：{names}</i>")
-    grouped = _group([story for story in (stories or []) if isinstance(story, dict)])
-    for topic in TOPIC_ORDER:
-        rows = grouped.get(topic) or []
-        if not rows:
-            if edition == "morning":
-                blocks.append(f"<b>【{_esc(TOPIC_LABELS[topic])}】</b>\n暂无隔夜新增")
-            continue
-        lines = [f"<b>【{_esc(TOPIC_LABELS[topic])}】</b>"]
-        asks = [_code_parts(s.get("story_code"), i, edition)[1] for i, s in enumerate(rows, start=1)]
-        if edition == "evening":
-            deep_rows = [(a, s) for a, s in zip(asks, rows) if str(s.get("tier") or "deep") != "brief"]
-            brief_rows = [(a, s) for a, s in zip(asks, rows) if str(s.get("tier") or "deep") == "brief"]
-            for ask, story in deep_rows:
-                arrow = " ↑" if story.get("upgraded_from_morning") else ""
-                lines.append(f"• <code>[{ask}]</code> {_esc(story.get('headline'))}{arrow}")
-            if brief_rows:
-                lines.append("<i>简讯：</i>")
-                for ask, story in brief_rows:
-                    lines.append(f"◦ <code>[{ask}]</code> {_esc(story.get('headline'))}")
-        else:
-            for index, story in enumerate(rows, start=1):
-                _, ask = _code_parts(story.get("story_code"), index, edition)
-                arrow = " ↑" if story.get("upgraded_from_morning") else ""
-                lines.append(f"• <code>[{ask}]</code> {_esc(story.get('headline'))}{arrow}")
-        blocks.append("\n".join(lines))
-    sample_code = "M1" if edition == "morning" else "E1"
-    blocks.append(f"<i>📎 完整排版与图表见下方离线网页附件 · 点下方编号看详情，或发“{sample_code} 加上你的问题”追问</i>")
-    return _pack(blocks, header, 3800)

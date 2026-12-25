@@ -24,6 +24,7 @@ from src.pipeline.evening_render import (
     _esc, _legacy_pm_resume, _render_markdown, _resume_existing_digest, _topic_chunks,
     is_ordinary_follow_up,
 )
+from src.pipeline.evidence import review_story
 from src.pipeline.llm_client import LLMClient
 from src.pipeline.photo_curator import curate_evening_photos
 from src.pipeline.story_enricher import enrich_evening_stories
@@ -93,7 +94,7 @@ def _degraded_fields(item: EveningStoryPlanItem, local_entries: list[dict[str, A
     summaries = [str(row.get("summary_zh") or row.get("raw_text") or "").strip() for row in local_entries]
     facts = " ".join(part for part in summaries if part)[:1200]
     return {"headline": item.headline_hint, "verified_facts": facts or "暂无足够可核实的细节，详见原文链接。",
-            "perspectives": "", "community_and_experts": "", "storyline_key": item.storyline_key}
+            "perspectives": "", "community_and_experts": "", "storyline_key": item.storyline_key, "degraded": True}
 
 async def _prior_story_context(
     item: EveningStoryPlanItem, *, story_repo: Any | None, memory: list[dict[str, Any]],
@@ -231,10 +232,12 @@ async def _finalize_evening(
 
 async def _empty_digest_result(
     *, run_key: str, target_date: str, window_start_ms: int, ref_ms: int, digest_min_score: int,
-    digest_repo: Any, markdown_archive: Any) -> dict[str, Any]:
-    quiet_md = f"# Intel Hub Evening Deep Digest — {run_key} (20:00 UK)\n\n今日暂无达到阈值（score >= {digest_min_score}）的新高信号条目。\n"
+    digest_repo: Any, markdown_archive: Any, reason: str = "", candidates: int = 0) -> dict[str, Any]:
+    explanation = f"{reason}\n\n看过 {candidates} 条候选，没有选用。" if reason else (
+        f"今日暂无达到阈值（score >= {digest_min_score}）的新高信号条目。")
+    quiet_md = f"# Intel Hub Evening Deep Digest — {run_key} (20:00 UK)\n\n{explanation}\n"
     archive_path = markdown_archive.write_daily(run_key, quiet_md)
-    chunks = [f"<b>Intel Hub 晚报 ({_esc(target_date)})</b>\n今日暂无高信号条目。"]
+    chunks = [f"<b>Intel Hub 晚报 ({_esc(target_date)})</b>\n{_esc(explanation) if reason else '今日暂无高信号条目。'}"]
     await digest_repo.commit_synthesized_digest(
         uk_date=run_key, window_start_ms=window_start_ms, window_end_ms=ref_ms,
         entry_ids=[], digest_markdown=quiet_md, archive_path=str(archive_path),
@@ -298,6 +301,8 @@ async def _select_plan(
             schema_cls=EveningSelectionPlan, max_tokens=20480)
         # rule_only is code-only (selection fallback); never trust it from LLM JSON.
         raw_items = [item.model_copy(update={"rule_only": False}) for item in plan.stories]
+        if not raw_items and plan.quiet_reason.strip() and min_per_topic <= 0:
+            return [], {**_repetition_stats(run_key, [], 0, 0), "quiet_reason": plan.quiet_reason.strip()}
         if not raw_items:
             logger.warning("Evening selection plan empty/invalid; using deterministic fallback")
             raw_items = _fallback_plan(by_topic, min_per_topic)
@@ -343,7 +348,8 @@ def _build_stories(
             "visual_blocks": fields.get("visual_blocks") or {},
             "web_sources": [{"label": label, "url": url} for label, url in links], "links": links,
             "fact_query": item.fact_query, "community_query": item.community_query,
-            "expert_query": item.expert_query, "enrichment_stats": per_story.get(idx - 1) or {}})
+            "expert_query": item.expert_query,
+            "enrichment_stats": {**(per_story.get(idx - 1) or {}), "dossier_fallback": bool(fields.get("degraded"))}})
     return stories
 
 def _split_and_code(
@@ -361,6 +367,23 @@ def _split_and_code(
         story["story_code"] = f"E{idx}"
     enriched_by_code = {s["story_code"]: bucket_by_id[id(s)] for s in deep_stories}
     return merged, enriched_by_code
+
+
+async def _review_stories(
+    stories: list[dict[str, Any]], entries_by_id: dict[int, dict[str, Any]],
+    enriched_by_code: dict[str, dict[str, list[dict[str, Any]]]], earlier: list[dict[str, Any]],
+) -> None:
+    """Check every story against its sources and the earlier reports it builds on."""
+    for story in stories:
+        stats = story.get("enrichment_stats") or {}
+        context = [
+            str(row.get("facts_text") or "") for row in earlier
+            if row.get("ref") == story.get("follow_up_of") or set(row.get("entry_ids") or []) & set(story["entry_ids"])
+            or (story.get("storyline_key") and row.get("storyline_key") == story["storyline_key"])]
+        await review_story(
+            story, keys=("facts_text", "perspectives_text", "community_text"), entries_by_id=entries_by_id,
+            web=enriched_by_code.get(story["story_code"]), context=context,
+            degraded=bool(stats.get("dossier_fallback") or stats.get("brief_fallback")))
 
 
 async def _produce_evening_stories(
@@ -391,6 +414,7 @@ async def _produce_evening_stories(
     enrichment_stats = {**enrichment_stats, "brief_total": len(brief_stories),
                         "brief_fallback_total": sum(brief_fallbacks)}
     stories, enriched_by_code = _split_and_code(deep_stories, brief_stories, enriched)
+    await _review_stories(stories, resolved_entries, enriched_by_code, [*morning_stories, *(yesterday_memory or [])])
     return stories, enriched_by_code, enrichment_stats
 
 
@@ -442,6 +466,13 @@ async def run_daily_digest(
         deep_max_total=deep_max_total, exclude_ids=exclude_entry_ids,
         yesterday_memory=yesterday_memory, yesterday_cutoff_ms=yesterday_cutoff_ms, run_key=run_key)
     _log_repetition_stats(repetition_stats)
+    if not selected:
+        quiet = await _empty_digest_result(
+            run_key=run_key, target_date=target_date, window_start_ms=ref_ms - 24 * 3_600_000, ref_ms=ref_ms,
+            digest_min_score=digest_min_score, digest_repo=digest_repo, markdown_archive=markdown_archive,
+            reason=repetition_stats.get("quiet_reason") or "候选内容此前都已报道，没有新的进展。",
+            candidates=len(entries_by_id))
+        return {**quiet, "repetition_stats": repetition_stats}
     _safe_progress(on_progress)
     resolved_entries = await _load_local_entries(intel_repo, selected, entries_by_id)
     stories, enriched_by_code, enrichment_stats = await _produce_evening_stories(

@@ -273,6 +273,12 @@ class EveningSelectionPlan(BaseModel):
     """Stage 3A evening story selection and Tavily query planning output."""
 
     stories: list[EveningStoryPlanItem] = Field(default_factory=list, max_length=30)
+    quiet_reason: str = Field(default="", max_length=300)
+
+    @field_validator("quiet_reason", mode="before")
+    @classmethod
+    def _truncate_quiet_reason(cls, value: Any) -> Any:
+        return "" if value is None else value[:300] if isinstance(value, str) else value
 
 
 class EveningStoryDossier(BaseModel):

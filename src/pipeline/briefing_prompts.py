@@ -19,6 +19,10 @@ _FILLER_BAN = (
     "'结论很重。', '结果很直接：', '结论很直接：', or '关键是…'; lead directly with the concrete "
     "subject and action. "
 )
+_NUMBER_RULE = (
+    "Copy numbers as the sources state them, never compute, estimate or convert currencies "
+    "(Chinese scale words 万/亿 are fine); statements with a number that no source contains get deleted. "
+)
 _DOSSIER_LAYER_RULES = (
     "3) community_and_experts: the sharpest pushback, skepticism, or second-order insight from "
     "Reddit/HN comment threads and expert blogs/analysts. If community_web is empty (and local_entries "
@@ -64,7 +68,7 @@ _DOSSIER_USER_RULES = (
     "2) perspectives: how different sides and regions frame it (US vs UK vs EU vs China; regulators vs "
     "market; bulls vs bears) and where the real conflict of interest sits; do not wash differences into "
     "bland platitudes. "
-    f"{_VISUAL_BLOCKS_RULES}{_FILLER_BAN}{_DOSSIER_LAYER_RULES}"
+    f"{_VISUAL_BLOCKS_RULES}{_NUMBER_RULE}{_FILLER_BAN}{_DOSSIER_LAYER_RULES}"
 )
 _MAJOR_TURN_NOTE = (
     "This dossier is a major-turn follow-up of an earlier story (see prior_story): put the increment "
@@ -200,7 +204,7 @@ def build_morning_topic_prompts(
         "US-UK-EU-China politics / finance / AI-internet intelligence hub, covering only the "
         "assigned plan stories. "
         f"{PLAIN_READABLE_ZH_STYLE} "
-        f"{_FILLER_BAN}"
+        f"{_FILLER_BAN}{_NUMBER_RULE}"
         "Write ONE item per assigned story and output EXACTLY the same set of story_code values "
         "(never add, drop, merge, duplicate or renumber a code). Use only the entries assigned to "
         "each story; never split the SAME event into two separate items; entry_ids must come from "
@@ -270,7 +274,8 @@ def build_evening_selection_prompts(
         '"entry_ids": [int](<=8), '
         '"storyline_key": str(<=60), "upgraded_from_morning": bool, "is_github_spotlight": bool, '
         '"follow_up_of": str(<=60), "major_turn": bool, '
-        '"fact_query": str(<=200), "community_query": str(<=200), "expert_query": str(<=200)}](<=%d)}'
+        '"fact_query": str(<=200), "community_query": str(<=200), "expert_query": str(<=200)}](<=%d), '
+        '"quiet_reason": str(<=200)}'
     ) % (_TOPICS_ENUM, per_topic_total)
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
@@ -303,6 +308,8 @@ def build_evening_selection_prompts(
         "keywords). community_query MUST be 3-6 concise pure-English keywords (no Chinese characters, no full "
         "sentences) suitable for Reddit/HN search, e.g. \"Fed rate cut Powell inflation\"; the enricher adds "
         "the community domains itself. "
+        "If nothing is worth reporting, return stories=[] and say why in quiet_reason in one plain Chinese "
+        "sentence; otherwise leave quiet_reason empty. "
         "entry_ids must come from the provided intel ids only. Output JSON only.\n\n"
         f"{wrapped}"
     )

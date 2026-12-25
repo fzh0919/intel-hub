@@ -124,7 +124,7 @@ class BilingualEveningTests(unittest.TestCase):
 
     def test_prose_is_rendered_in_both_languages(self) -> None:
         self.assertIn(_pair("中文标题E1", "English headline one"), self.html)
-        self.assertIn('<div class="lang-en"><div class="prose"><h4 class="prose-kicker">Verified Facts</h4>'
+        self.assertIn('<div class="lang-en"><div class="prose"><h4 class="prose-kicker">Facts</h4>'
                       "<p>English facts.</p><p>Second paragraph.</p></div></div>", self.html)
         self.assertIn('<h4 class="prose-kicker">Perspectives &amp; Friction</h4><p>English views.</p>', self.html)
         self.assertIn('<h4 class="block-head">Community &amp; Experts</h4>'

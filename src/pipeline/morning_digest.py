@@ -16,21 +16,21 @@ from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
 from src.engine.event_pool import with_related
 from src.pipeline.briefing_prompts import build_morning_topic_prompts
 from src.pipeline.briefing_html import (
-    build_funnel_stats, format_follow_up_line, format_prior_label, render_morning_issue,
+    build_funnel_stats, render_morning_issue,
 )
 from src.pipeline.digest_synthesizer import (
     TOPIC_LABELS, _normalize_run_key, _resume_existing_digest,
-    format_html_link, safe_http_url, split_telegram_html,
 )
 from src.pipeline.evening_briefs import _safe_progress, _truncate_sentence
+from src.pipeline.evidence import review_story, supported_text
 from src.pipeline.llm_client import LLMClient, SchemaValidationError, TransientLLMError
-from src.pipeline.morning_plan import build_morning_plan, is_ordinary_follow_up
+from src.pipeline.morning_render import _render_chunks, _render_markdown, _story_rows
+from src.pipeline.morning_plan import build_morning_plan
 from src.pipeline.story_enricher import verify_morning_headlines
 
 logger = logging.getLogger(__name__)
 _TRANSIENT_FAILURES = (QuotaExceededError, RateLimitCooldownError, TransientLLMError)
 _FOLLOW_UP_LIMIT_CHARS = 120
-_EMPTY_TOPIC_TEXT = "暂无隔夜新增"
 
 def _esc(value: Any) -> str:
     return html.escape(str(value or "").strip(), quote=True)
@@ -89,136 +89,6 @@ def _assign_codes(sections: list[dict[str, Any]]) -> int:
             counter += 1
             item["story_code"] = f"M{counter}"
     return counter
-
-def _source_links(
-    item: dict[str, Any], entries_by_id: dict[int, dict[str, Any]]
-) -> list[str]:
-    """Return up to 3 distinct HTML links for a merged story, labelling HN/Reddit."""
-    rows: list[tuple[dict[str, Any], str]] = []
-    seen: set[str] = set()
-    for entry_id in item["entry_ids"][:3]:
-        row = entries_by_id.get(entry_id) or {}
-        url = safe_http_url(row.get("url"))
-        if url and url not in seen:
-            seen.add(url)
-            rows.append((row, url))
-    links: list[str] = []
-    for index, (row, url) in enumerate(rows, start=1):
-        source_type = str(row.get("source_type") or "").lower()
-        if source_type == "hn":
-            label = "HN"
-        elif source_type == "reddit":
-            label = "Reddit"
-        else:
-            label = f"来源{index}" if len(rows) > 1 else "来源"
-        links.append(format_html_link(label, url))
-    return links
-
-def _major_turn_suffix(item: dict[str, Any], *, html_mode: bool) -> str:
-    suffix = " · 跟进 · 重大进展"
-    prior_ref = str(item.get("follow_up_of") or "").strip()
-    if prior_ref:
-        prior = format_prior_label(prior_ref)
-        if html_mode:
-            prior = str(html.escape(prior, quote=True))
-        suffix += f" · 前情 {prior}"
-    if html_mode:
-        return suffix.replace("跟进 · 重大进展", "<i>跟进 · 重大进展</i>")
-    return suffix
-
-def _render_chunk_item(item: dict[str, Any], entries_by_id: dict[int, dict[str, Any]]) -> str:
-    code = _esc(item["story_code"])
-    suffix = _major_turn_suffix(item, html_mode=True) if item.get("major_turn") else ""
-    lines = [f"• <code>[{code}]</code> <b>{_esc(item['headline'])}</b>{suffix}",
-             _esc(item["brief"])]
-    links = _source_links(item, entries_by_id)
-    if links:
-        lines.append(f"🔗 {code}: " + " / ".join(links))
-    return "\n".join(lines)
-
-def _render_chunks(
-    target_date: str, sections: list[dict[str, Any]],
-    entries_by_id: dict[int, dict[str, Any]], degraded_topics: list[str],
-) -> list[str]:
-    header = f"<b>早报速览 · {_esc(target_date)} (07:15 UK)</b>"
-    if degraded_topics:
-        labels = "、".join(_esc(TOPIC_LABELS.get(topic, topic)) for topic in degraded_topics)
-        header += f"\n<i>⚠️ 以下板块为降级摘要：{labels}</i>"
-    blocks: list[str] = []
-    for section in sections:
-        label = _esc(TOPIC_LABELS.get(section["topic"], section["topic"]))
-        if not section["items"]:
-            blocks.append(f"<b>【{label}】</b>\n{_EMPTY_TOPIC_TEXT}")
-            continue
-        overview = str(section.get("overview") or "").strip()
-        blocks.append(f"<b>【{label}】</b>\n{_esc(overview)}" if overview else f"<b>【{label}】</b>")
-        for item in section["items"]:
-            if is_ordinary_follow_up(item):
-                blocks.append("• " + format_follow_up_line(item, html=True))
-            else:
-                blocks.append(_render_chunk_item(item, entries_by_id))
-    blocks.append("<i>💬 回复 /ask M1 可追问单条详情，晚间 20:00 对持续发酵事件做深度拆解</i>")
-    return split_telegram_html(blocks, header=header, max_chars=3800)
-
-def _story_rows(
-    sections: list[dict[str, Any]], entries_by_id: dict[int, dict[str, Any]]
-) -> list[dict[str, Any]]:
-    stories: list[dict[str, Any]] = []
-    for section in sections:
-        for item in section["items"]:
-            sources: list[dict[str, str]] = []
-            for entry_id in item["entry_ids"][:3]:
-                row = entries_by_id.get(entry_id) or {}
-                url = safe_http_url(row.get("url"))
-                if url and all(source["url"] != url for source in sources):
-                    sources.append({"label": "来源", "url": url})
-            stories.append({
-                "story_code": item["story_code"],
-                "topic": section["topic"],
-                "headline": item["headline"][:160],
-                "facts_text": item["brief"],
-                "entry_ids": item["entry_ids"],
-                "storyline_key": item.get("storyline_key") or "",
-                "follow_up_of": item.get("follow_up_of") or "",
-                "major_turn": bool(item.get("major_turn")),
-                "web_sources": sources,
-            })
-    return stories
-
-def _markdown_refs(item: dict[str, Any], entries_by_id: dict[int, dict[str, Any]]) -> list[str]:
-    refs: list[str] = []
-    for entry_id in item["entry_ids"][:4]:
-        row = entries_by_id.get(entry_id) or {}
-        title = str(row.get("title_zh") or row.get("raw_title") or f"#{entry_id}")[:100]
-        url = safe_http_url(row.get("url"))
-        refs.append(f"[{title}]({url})" if url else title)
-    return refs
-
-def _render_markdown(
-    run_key: str, sections: list[dict[str, Any]], entries_by_id: dict[int, dict[str, Any]]
-) -> str:
-    lines = [f"# Intel Hub Morning Brief — {run_key} (07:15 UK)", ""]
-    for section in sections:
-        label = TOPIC_LABELS.get(section["topic"], section["topic"])
-        lines.extend([f"## {label} (`{section['topic']}`)", ""])
-        if not section["items"]:
-            lines.extend([_EMPTY_TOPIC_TEXT, ""])
-            continue
-        if str(section.get("overview") or "").strip():
-            lines.extend([f"**概览**: {section['overview']}", ""])
-        for item in section["items"]:
-            if is_ordinary_follow_up(item):
-                lines.extend([f"- {format_follow_up_line(item, html=False)}", ""])
-                continue
-            heading = f"### [{item['story_code']}] {item['headline']}"
-            if item.get("major_turn"):
-                heading += _major_turn_suffix(item, html_mode=False)
-            lines.extend([heading, f"- **要点**: {item['brief']}"])
-            refs = _markdown_refs(item, entries_by_id)
-            if refs:
-                lines.append(f"- **来源**: {'; '.join(dict.fromkeys(refs))}")
-            lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
 
 
 async def _morning_web_context(
@@ -500,6 +370,7 @@ async def _prepare_plan(
     outcome = await build_morning_plan(
         llm_client=llm_client, run_key=run_key, target_date=target_date,
         by_topic=by_topic, memory=memory, max_total_stories=max_total_stories, now_ms=ref_ms)
+    outcome["memory_facts"] = {row.get("ref"): row.get("facts_text") for row in memory}
     await _add_related_entries(intel_repo, outcome, entries_by_id)
     return entries_by_id, outcome
 
@@ -514,6 +385,22 @@ async def _add_related_entries(
     missing = [entry_id for story in stories for entry_id in story["entry_ids"] if entry_id not in entries_by_id]
     if missing:
         entries_by_id.update({int(row["id"]): row for row in await intel_repo.get_entries_with_raw(missing)})
+
+
+async def _review_sections(
+    sections: list[dict[str, Any]], entries_by_id: dict[int, dict[str, Any]], web_context: list[dict[str, Any]],
+    memory_facts: dict[str, str], degraded_topics: list[str],
+) -> None:
+    """Check every story and overview against the sources."""
+    for section in sections:
+        for item in section["items"]:
+            await review_story(
+                item, keys=("brief",), entries_by_id=entries_by_id, web={"context": web_context},
+                context=[str(memory_facts.get(item.get("follow_up_of") or "") or "")],
+                degraded=section["topic"] in degraded_topics)
+        # The overview repeats the stories, so their checked texts are its source.
+        section["overview"] = supported_text(
+            section["overview"], [f"{item['headline']} {item['brief']}" for item in section["items"]])
 
 
 async def run_morning_brief(
@@ -567,6 +454,7 @@ async def run_morning_brief(
         plan_by_topic=plan_by_topic, entries_by_id=entries_by_id,
         web_context=web_context, ref_ms=ref_ms, concurrency=concurrency,
         on_progress=on_progress)
+    await _review_sections(sections, entries_by_id, web_context, outcome["memory_facts"], degraded_topics)
     result = await _finalize_morning(
         run_key=run_key, target_date=target_date, sections=sections, entries_by_id=entries_by_id,
         window_start_ms=window_start_ms, ref_ms=ref_ms, story_repo=story_repo,
