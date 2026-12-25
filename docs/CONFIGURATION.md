@@ -146,6 +146,7 @@ All keys are optional; defaults are shown. Times are UK local time (`Europe/Lond
 | `triage_min_score` | `6` | Items scoring below this (1–10) in triage are not extracted. |
 | `digest_min_score` | `6` | Minimum score for an entry to be a briefing candidate. |
 | `worker_poll_seconds` | `15` | Worker queue poll interval. |
+| `article_extractor` | `auto` | `auto` reads web pages with trafilatura and falls back to the built-in extraction when it finds under 400 characters; `builtin` uses only the latter. Compare them with `scripts/compare_extractors.py`. |
 | `triage_request_size` | `8` | Items scored per model request (1–10). Items the model skips are scored again one by one. |
 | `event_merging` | `shadow` | `off`, `shadow` or `on`. `shadow` groups reports of the same event, reuses extractions for reprints and shows the groups in the bot, but does not change what briefings choose from. `on` also offers briefings one candidate per event. |
 | `llm_peak_windows_utc` | `[]` | List of `{start_hour_utc, end_hour_utc, weekdays_only}` windows in which the worker slows down, for providers with peak pricing or tighter limits. |

@@ -26,7 +26,7 @@ from src.collectors.feed_discovery import discover_source
 from src.collectors.github_rising import GitHubRisingCollector
 from src.collectors.reddit_hn import RedditHnCollector
 from src.collectors.rss import RssCollector
-from src.collectors.url_fetcher import UrlFetcher, build_safe_http_client
+from src.collectors.url_fetcher import ArticleExtractor, UrlFetcher, build_safe_http_client
 from src.collectors.youtube import YouTubeCollector
 from src.version import USER_AGENT
 
@@ -105,6 +105,7 @@ class CollectorManager:
         source_timeout_sec: float = _SOURCE_TIMEOUT_SEC,
         validator_store: ValidatorStore | None = None,
         url_fetcher: UrlFetcher | None = None,
+        article_extractor: ArticleExtractor = "auto",
         rss_collector: RssCollector | None = None,
         youtube_collector: YouTubeCollector | None = None,
         reddit_hn_collector: RedditHnCollector | None = None,
@@ -119,7 +120,7 @@ class CollectorManager:
         self._source_timeout_sec = source_timeout_sec
         feed_cache = FeedCache(validator_store)
 
-        self.url_fetcher = url_fetcher or UrlFetcher()
+        self.url_fetcher = url_fetcher or UrlFetcher(article_extractor=article_extractor)
         self.rss = rss_collector or RssCollector(
             url_fetcher=self.url_fetcher,
             exists_fn=self._url_hash_exists,

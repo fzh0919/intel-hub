@@ -192,6 +192,7 @@ class PipelineConfig(BaseModel):
     collection_interval_minutes: int = Field(default=60, ge=5, le=1440)
     collection_sweep_interval_minutes: int | None = Field(default=None, ge=1, le=1440)
     max_sources_per_sweep: int = Field(default=0, ge=0, le=100)
+    article_extractor: Literal["auto", "builtin"] = "auto"
     triage_request_size: int = Field(default=8, ge=1, le=10)
     event_merging: Literal["off", "shadow", "on"] = "shadow"
     worker_poll_seconds: int = Field(default=15, ge=1, le=300)
