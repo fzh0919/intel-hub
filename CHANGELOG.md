@@ -4,6 +4,33 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
+## [0.9.0] - Unreleased
+
+A release about you: what you follow, when you read, which sections you get, and what to do when something breaks.
+
+### Added
+
+- `/follow` a company, person, keyword or section; `/mute` one for 7 days, 30 days or for good; rate stories as `有用` or `没用`. Followed items move up and say why. Every issue keeps at least three important stories you do not follow, and a muted event of 9 points or more still gets one line. `/settings` shows and undoes all of it.
+- Breaking alerts, off by default: 9 points or more, two independent publishers, and either followed or a headline. At most three a day, none between 22:30 and 07:30.
+- `time_zone` and `topics` (1 to 8 sections with your own names and scopes) in `config.yaml`.
+- HTML edition: opens from a short view, with `全部展开`, previous and next, a button that copies the item's command, and links that open the item in the bot. It prints in full, follows the system's dark mode and works from the keyboard.
+- Weekly review with sources for every claim, a check of last week's outlook (right, wrong or still open), an HTML edition and resumable delivery.
+- A backup model endpoint (`LLM_FALLBACK_*`) that takes over while the main one keeps failing, and local models over `http://` on private addresses (`LLM_ALLOW_PRIVATE_HTTP`).
+- `python -m src.main --dry-run am|pm|weekly` writes a briefing without sending it. `python -m src.doctor` checks settings, model, Telegram, storage and sources, and says how to fix what is wrong.
+- API: entries, briefings, stories, events, weekly reviews, source health and usage, page by page. [`docs/openapi.json`](docs/openapi.json) is generated from the code and checked in CI.
+
+### Changed
+
+- `/status` answers in sentences: whether everything works, and otherwise what is wrong and what to do.
+- During a Telegram outage the bot polls at growing intervals (up to 30 seconds) and logs the 1st, 2nd, 4th, 8th… failure instead of every one.
+- Schedule settings no longer need the `_uk` suffix; the old names still work.
+
+### Upgrade
+
+- No manual step: a 0.5.1 database and `config.yaml` start as they are, and 0.5.1 can open the database again.
+- Schedules stay at UK time until you set `time_zone`. When you change it, change the hours too if the briefing should arrive at the same moment.
+- Weekly reviews stored before this release have no outlook to check, so the first new one skips that part.
+
 ## [0.8.0] - Unreleased
 
 A content release: fewer repeats, and every story says what it rests on.
@@ -197,7 +224,7 @@ First public release. The code was made provider-neutral and every per-deploymen
 
 ### Known limitations
 
-- The container still runs as root; a non-root user is planned for `0.4.1` (see [`SECURITY.md`](./SECURITY.md#known-limitations)).
+- The container still runs as root; a non-root user is planned for `0.4.1` (see [`SECURITY.md`](./SECURITY.md)).
 
 ### Changed
 

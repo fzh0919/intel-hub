@@ -110,6 +110,7 @@ class LLMClient:
         self._synthesis_reasoning_effort = synthesis_reasoning_effort
         self._router = EndpointRouter(endpoints_from(settings), mono_fn=mono_fn)
         self._on_switch = on_switch
+        self.last_extraction_model = ""  # the backup may have answered, and entries record who wrote them
         self._rejected_in_a_row = 0
         self._session_header = settings.LLM_SESSION_HEADER
         self._client = httpx.AsyncClient(
@@ -327,6 +328,8 @@ class LLMClient:
                 self._rate_limiter.set_cooldown(exc.cooldown)
                 raise
             await self._announce(self._router.succeeded(endpoint))
+            if stage.startswith("extract"):
+                self.last_extraction_model = self._model_for(stage, endpoint)
             return answer
 
     async def _announce(self, notice: str | None) -> None:

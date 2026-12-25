@@ -335,6 +335,27 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await tg.close()
 
+    async def test_an_outage_is_logged_rarely_and_its_end_once(self) -> None:
+        down = True
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            if down:
+                raise httpx.ConnectError("no route")
+            return httpx.Response(200, json={"ok": True, "result": []})
+
+        tg = TelegramClient("123456:SECRET_TOKEN", transport=httpx.MockTransport(handler))
+        try:
+            with self.assertLogs("src.bot.telegram_client", level="INFO") as logs:
+                for _ in range(20):
+                    self.assertEqual(await tg.get_updates(), [])
+                self.assertEqual((len(logs.output), tg.poll_failures), (5, 20))
+                down = False
+                await tg.get_updates()
+                await tg.get_updates()
+            self.assertEqual((len(logs.output), tg.poll_failures), (6, 0))
+        finally:
+            await tg.close()
+
     async def test_bot_auth_and_commands(self) -> None:
         sent_texts: list[str] = []
 

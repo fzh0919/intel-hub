@@ -25,10 +25,28 @@ cp config.example.yaml config.yaml
 | Variable | Required | Default | Notes |
 | :--- | :---: | :--- | :--- |
 | `LLM_API_KEY` | Yes | — | At least 8 characters; placeholder values such as `your_…` are rejected. |
-| `LLM_BASE_URL` | Yes | — | Base URL of an OpenAI-compatible API, e.g. `https://api.example.com/v1`. Must use `https://`, must not contain `user:pass@`, and must use a hostname, not a raw IP address. A trailing `/` is removed. |
+| `LLM_BASE_URL` | Yes | — | Base URL of an OpenAI-compatible API, e.g. `https://api.example.com/v1`. Must use `https://` and a hostname, not a raw IP address, unless it is a [local model](#local-models). Must not contain `user:pass@`. A trailing `/` is removed. |
 | `LLM_MODEL` | Yes | — | Model for the background worker (triage and extraction) and HTML bilingual translation. |
 | `LLM_SYNTHESIS_MODEL` | No | `LLM_MODEL` | Model for briefings, the weekly review and `/ask`. Must accept image input if evening photos are enabled. |
 | `LLM_SESSION_HEADER` | No | empty (off) | If set, every request carries this HTTP header with a per-task id `intel-hub-<stage>-<12 hex>`. Some relays use such a header for caching or tracing. Must be a bare header name (`A–Z`, `a–z`, `0–9`, `-`). |
+| `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | No | empty (off) | A backup endpoint. Set all three or none. |
+| `LLM_FALLBACK_SYNTHESIS_MODEL` | No | `LLM_FALLBACK_MODEL` | Model for briefings on the backup endpoint. |
+| `LLM_ALLOW_PRIVATE_HTTP` | No | `false` | Accept `http://` and raw IPs for private addresses and names without a dot, such as containers. Public addresses always need HTTPS. |
+
+**Backup endpoint.** When all three attempts of a call fail on the main endpoint, that call and the following ones go to the backup. After five minutes one call tries the main endpoint again. Each switch is reported to the alert webhook. Both endpoints share the daily budget.
+
+#### Local models
+
+For Ollama, vLLM or LM Studio on the same machine:
+
+```bash
+LLM_ALLOW_PRIVATE_HTTP=true
+LLM_BASE_URL=http://host.docker.internal:11434/v1
+LLM_API_KEY=local-model          # any text of 8 or more characters if the server needs no key
+LLM_MODEL=your-model
+```
+
+On Linux, `host.docker.internal` needs `extra_hosts: ["host.docker.internal:host-gateway"]` in `docker-compose.override.yml`. The evening plan sends up to 110,000 characters at once, so the context window (`num_ctx` in Ollama) must be large enough for that.
 
 **Endpoint compatibility.** Requests go to `POST {LLM_BASE_URL}/chat/completions` with `temperature: 0`, `max_tokens` and `response_format: {"type": "json_object"}`. The client adapts when the endpoint rejects some parameters:
 
@@ -36,7 +54,7 @@ cp config.example.yaml config.yaml
 - `max_tokens` rejected as too large → retried with a smaller value, which is then kept for that model;
 - `reasoning_effort` rejected → retried without it, and not sent again.
 
-Only remote HTTPS endpoints are supported; a local `http://` endpoint fails validation.
+`python -m src.doctor` sends each configured model one small request and explains the answer.
 
 ### Budget and rate limits
 
@@ -103,7 +121,7 @@ Payload:
 
 | Variable | Default | Notes |
 | :--- | :--- | :--- |
-| `TZ` | `Europe/London` | Affects container log timestamps only. Schedules are always evaluated in `Europe/London`. |
+| `TZ` | `Europe/London` | Affects container log timestamps only. Schedules follow [`time_zone`](#pipeline). |
 | `INTEL_DB_PATH` | `data/intel_hub.db` | SQLite database (WAL mode). The template sets `/app/data/intel_hub.db` for the container. |
 | `INTEL_ARCHIVE_DIR` | `data/archives` | Markdown and HTML briefing archive. |
 | `INTEL_FONTS_DIR` | `assets/fonts` | Fonts prepared at image build time. |
@@ -117,24 +135,40 @@ Payload:
 
 ### Topics
 
-There are four fixed topics: `headlines`, `politics`, `finance` and `tech_ai`. A source's `topic_hint` must be one of them (default `headlines`). Making topics configurable is on the roadmap.
+Topics are the sections of a briefing. Without a `topics` list you get `headlines`, `politics`, `finance` and `tech_ai`. With one, you get exactly the 1 to 8 topics you list, in that order:
+
+```yaml
+topics:
+  - {key: headlines, label_zh: "全球头条", label_en: "Global Headlines", scope: "world headlines"}
+  - {key: energy, label_zh: "能源", label_en: "Energy", scope: "oil, gas, power and climate policy", max_stories: 2}
+```
+
+| Key | Notes |
+| :--- | :--- |
+| `key` | 2–24 lowercase letters, digits or `_`. `headlines` must be present: it collects what fits nowhere else. |
+| `label_zh`, `label_en` | Section titles. |
+| `scope` | What belongs here, in a few words. The model sorts items by it, so be specific. |
+| `max_stories` | Optional limit for this section (1–12). |
+
+A source's `topic_hint` must be one of the topics (default `headlines`). Entries of a topic you remove stay in the archive but are no longer offered to briefings.
 
 ### `pipeline`
 
-All keys are optional; defaults are shown. Times are UK local time (`Europe/London`).
+All keys are optional; defaults are shown. Times are local time in `time_zone`. Names ending in `_uk` from earlier releases still work.
 
 **Schedule**
 
 | Key | Default | Notes |
 | :--- | :--- | :--- |
+| `time_zone` | `Europe/London` | Any IANA name, such as `Europe/Paris`. Issue dates follow it too. |
 | `morning_brief_enabled` | `true` | |
-| `morning_brief_hour_uk` / `_minute_uk` | `7` / `15` | Morning brief. |
+| `morning_brief_hour` / `_minute` | `7` / `15` | Morning brief. |
 | `morning_window_hours` | `16` | How far back the morning brief looks (4–48). |
 | `morning_max_total_stories` | `16` | Upper limit on stories in one morning brief (4–20). There is no lower limit; quiet days may be short. |
-| `daily_digest_hour_uk` / `_minute_uk` | `20` / `0` | Evening digest. |
-| `weekly_review_weekday_uk` | `6` | `0` = Monday … `6` = Sunday. |
-| `weekly_review_hour_uk` / `_minute_uk` | `21` / `30` | |
-| `prune_hour_uk` / `_minute_uk` | `2` / `15` | Daily maintenance (raw-text retention). |
+| `daily_digest_hour` / `_minute` | `20` / `0` | Evening digest. |
+| `weekly_review_weekday` | `6` | `0` = Monday … `6` = Sunday. |
+| `weekly_review_hour` / `_minute` | `21` / `30` | |
+| `prune_hour` / `_minute` | `2` / `15` | Daily maintenance (raw-text retention). |
 
 **Collection and worker**
 
@@ -162,7 +196,7 @@ All keys are optional; defaults are shown. Times are UK local time (`Europe/Lond
 | `qa_web_mode` | `auto` | Web search for questions: `always`; `auto` (only when the archive returns fewer than 3 candidates, or the question asks for recent news and the newest candidate is over 12 hours old); `off`. Needs `TAVILY_API_KEYS`. |
 | `morning_tavily_budget` | `6` | Max web searches per morning brief. |
 | `evening_tavily_budget` | `44` | Max web searches per evening digest. |
-| `evening_stories_per_topic_min` / `_max` | `0` / `3` | Deep stories per topic. `0` disables per-topic padding; quiet topics show the empty-topic state. `min × 4` must not exceed `evening_deep_max_total`. |
+| `evening_stories_per_topic_min` / `_max` | `0` / `3` | Deep stories per topic. `0` disables per-topic padding; quiet topics show the empty-topic state. `min` × number of topics must not exceed `evening_deep_max_total`. |
 | `evening_deep_max_total` | `10` | Deep stories across all topics. |
 | `evening_brief_per_topic_max` | `3` | Short items per topic in the evening "briefs" column. |
 | `evening_max_total_stories` | `20` | Deep plus short items. |
@@ -185,7 +219,7 @@ Every source needs a unique `source_id` and a `source_type`.
 | :--- | :--- | :--- | :--- |
 | `source_type` | all | — | `rss`, `youtube`, `reddit`, `hn`, `github_rising`. |
 | `enabled` | all | `true` | |
-| `topic_hint` | all | `headlines` | One of the four topics. |
+| `topic_hint` | all | `headlines` | One of the topics. |
 | `digest_eligible` | all | `true` | `false` keeps the source out of morning/evening candidate pools; its items still reach the weekly review and `/ask`. |
 | `poll_interval_minutes` | all | `collection_interval_minutes` | 5–10080. |
 | `limit` | all | `15` | Items per fetch (1–50). |

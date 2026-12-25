@@ -11,9 +11,9 @@ Code under `src/` is split into six layers. A layer may import only from the lay
 | L0 | `config.py`, `version.py`, `redaction.py`, `common/` | Settings validation, URL and text canonicalization, shared schemas | stdlib, third-party |
 | L1 | `storage/db/`, `storage/backup.py`, `storage/markdown_archive.py` | SQLite repositories, migrations, backups, Markdown and HTML archive writer | L0 |
 | L2 | `collectors/` | Plain-text collectors, SSRF-safe HTTP transport, per-source circuit breaker | L0, L1 health repo |
-| L3 | `engine/` | Deduplication, rate limiter and budget, entity normalization, retrieval | L0–L1 |
+| L3 | `engine/` | Deduplication, rate limiter and budget, entity normalization, events, reader preferences, retrieval | L0–L1 |
 | L4 | `pipeline/` | LLM client, triage and extraction, briefings, weekly review, `/ask`, enrichment, HTML rendering | L0–L3 |
-| L5 | `bot/`, `api/`, `scheduler.py`, `briefing_service.py`, `liveness.py`, `backup_cli.py`, `ops_notifier.py`, `healthcheck.py`, `main.py` | Telegram bot, internal HTTP API, scheduler, alerts, wiring | L0–L4; no SQL in `bot/` or `api/`, no business logic in route handlers |
+| L5 | `bot/`, `api/`, `scheduler.py`, `briefing_service.py`, `briefing_preview.py`, `breaking_alerts.py`, `source_registry.py`, `liveness.py`, `doctor.py`, `dry_run.py`, `backup_cli.py`, `ops_notifier.py`, `healthcheck.py`, `main.py` | Telegram bot, internal HTTP API, scheduler, alerts, wiring | L0–L4; no SQL in `bot/` or `api/`, no business logic in route handlers |
 
 ## Data flow
 
@@ -25,7 +25,7 @@ Code under `src/` is split into six layers. A layer may import only from the lay
 
 ## Data model
 
-One SQLite file in WAL mode with `busy_timeout`. All writes go through a single async lock; reads use separate read-only connections. Timestamps are stored as UTC epoch milliseconds and converted to `Europe/London` only for display and schedule boundaries. Schema changes are additive only (`CREATE TABLE IF NOT EXISTS`, add missing columns); tables are never dropped. Data repairs are numbered steps in `storage/db/migrations.py`, tracked by `PRAGMA user_version` and preceded by a backup.
+One SQLite file in WAL mode with `busy_timeout`. All writes go through a single async lock; reads use separate read-only connections. Timestamps are stored as UTC epoch milliseconds and converted to the configured `time_zone` only for display and schedule boundaries. Schema changes are additive only (`CREATE TABLE IF NOT EXISTS`, add missing columns); tables are never dropped. Data repairs are numbered steps in `storage/db/migrations.py`, tracked by `PRAGMA user_version` and preceded by a backup.
 
 | Table | Holds |
 | :--- | :--- |
@@ -35,7 +35,8 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 | `item_entities` | Normalized entities (`TICKER`, `COMPANY`, `MACRO`, `TECH`, `TOPIC`) per entry, with sentiment. |
 | `digest_runs` | One row per briefing run key (`YYYY-MM-DD-am` / `-pm`), for idempotency and resend. |
 | `digest_stories` | Stories (`M1…`, `E1…`) with facts, perspectives, community text, web sources, tier (`deep` / `brief`), and follow-up metadata (`follow_up_of`, `major_turn`). |
-| `weekly_reviews` | Weekly storyline reviews. |
+| `weekly_reviews` | Weekly reviews with their structured content, so that the next one can check their outlook. |
+| `preferences`, `story_votes` | What the reader follows and mutes, and their ratings. |
 | `source_health` | Per-source last success, consecutive failures and cooldown (circuit breaker). |
 | `http_validators` | ETag and Last-Modified per feed. |
 | `app_state` | Small persistent values, such as the last handled Telegram update. |
@@ -47,7 +48,13 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 
 **Evidence.** `pipeline/evidence.py` runs after writing. It compares numbers with the source texts (`common/numbers.py`) and counts independent publishers. The model cannot set a label. See [ADR 0007](./adr/0007-events-and-evidence.md).
 
+**Preferences.** `engine/preferences.py` wraps the entry repository for briefings and adds a rank next to the stored score. Follows, mutes and ratings therefore change the order of candidates, never the archive. See [ADR 0008](./adr/0008-preferences-topics-and-backup-endpoint.md).
+
 **Drafts.** `pipeline/drafts.py` keeps the plan, web evidence and finished stories of an uncommitted issue in `app_state`, so that a retry writes only what is missing.
+
+## Topics and time
+
+`common/topics.py` and `common/issue_clock.py` hold the configured sections, time zone and briefing times. `AppConfig.activate()` sets them once at startup; prompts, rendering, commands and the API read them from there.
 
 ## Scheduling
 
@@ -61,6 +68,8 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 - **Daily budget:** request and token budgets reset at UTC midnight. General stages (`triage`, `extract*`) may use only `1 − LLM_RESERVED_BUDGET_RATIO` of the day. Reserved stages (`morning_brief`, `morning_plan`, `digest_*`, `weekly_meta`, `qa`, `photo_curate`, `html_translate`) may use the whole budget, and `/ask` stops short of a floor kept for the scheduled digest.
 
 Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An upstream `429` with a long `Retry-After` puts the whole limiter into a cooldown (capped at one hour).
+
+**Endpoints.** `pipeline/llm_endpoints.py` chooses between the main and the backup endpoint. The limiter counts both against one budget. Optional stages such as translation and photos never cause a switch.
 
 ## Degradation
 
@@ -78,6 +87,7 @@ Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An 
 | Morning topic writer fails | Only that topic degrades to a deterministic rendering from the plan (headline hint plus entry summaries) and is reported as degraded; old candidates are never re-inserted. |
 | HTML translation fails or times out (240 s cap, less if the synthesis phase is nearly spent) | The Chinese briefing ships as usual. The affected story or visual block is hidden in the English view, which shows a notice and the source links; no Chinese text is mixed into it. No cooldown is started. |
 | The provider refuses one request (HTTP 400) | Only that item fails; after five refusals in a row everything pauses for five minutes. |
+| The main LLM endpoint keeps failing | The backup endpoint takes over if one is configured; the main one is tried again every five minutes. Without a backup, briefings are retried and drafts keep finished stories. |
 | Daily budget exhausted | Background work stops until UTC midnight; reserved stages keep their share. |
 
 ## Security model
@@ -88,7 +98,7 @@ Optional peak windows (`llm_peak_windows_utc`) slow the worker down further. An 
 | Prompt injection in fetched text | All external text is wrapped in `<untrusted_content id="<nonce>">`; literal delimiter tags in the content are neutralized; the LLM has no tools; outputs are parsed as JSON and validated with strict Pydantic schemas | `common/text_norm.py`, `pipeline/prompts.py`, `pipeline/llm_client.py`, `pipeline/photo_curator.py` |
 | Exposed inbound surface | Telegram long polling only; the API is exposed on the container network, optionally on one private address; the bot only answers one user's private chat | `bot/`, `docker-compose*.yml` |
 | Token misuse | Separate ingest and read tokens, both ≥ 32 characters and different, compared with `hmac.compare_digest` | `api/auth.py`, `config.py` |
-| Credential or traffic leak to the LLM endpoint | `LLM_BASE_URL` must be HTTPS, without userinfo, with a hostname | `config.py` |
+| Credential or traffic leak to the LLM endpoint | Endpoints must be HTTPS, without userinfo, with a hostname. Plain HTTP only with `LLM_ALLOW_PRIVATE_HTTP`, and only to private addresses | `config.py` |
 | Secrets in logs or alerts | Known secrets, bearer tokens, Telegram bot URLs and key-like query parameters are masked | `redaction.py` |
 | Container privileges | Runs as unprivileged user `app` (UID/GID `10001`); `docker-compose.yml` drops all Linux capabilities (`cap_drop: [ALL]`) and sets `no-new-privileges:true`; the application writes only to `/app/data` and `/tmp`, while `/app` code and fonts are read-only to it | `Dockerfile`, `docker-compose.yml` |
 

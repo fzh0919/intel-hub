@@ -150,7 +150,7 @@ class BackgroundWorker:
                     raw_item_id=raw_id,
                     extraction=extraction,
                     entities=entities,
-                    model_name=self._model_name,
+                    model_name=getattr(self._llm_client, "last_extraction_model", "") or self._model_name,
                     prompt_version=self._prompt_version,
                     published_at_ms=int(row["published_at_ms"]),
                     extracted_at_ms=now_ms,

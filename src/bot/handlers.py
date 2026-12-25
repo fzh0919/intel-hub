@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 _MAX_SLOW_REQUESTS = 2
 _ACK_AFTER_SEC = 0.8
 _TYPING_EVERY_SEC = 4.0
+_MAX_POLL_WAIT_SEC = 30.0
 _CANCEL_HINT = "…（/cancel 可停止）"
 _LAST_UPDATE_KEY = "telegram_last_update"
 # Telegram may restart its numbering after a quiet week, so an old saved position is not trusted.
@@ -249,6 +250,8 @@ class BotHandler:
                 for upd in await self._tg.get_updates(offset=self._offset):
                     if await self._claim(upd):
                         await self._accept_update(upd)
+                if failures := self._tg.poll_failures:
+                    wait_sec = max(wait_sec, min(_MAX_POLL_WAIT_SEC, 2.0 ** min(failures, 10)))
             except TelegramConflictError as exc:
                 logger.error("%s", exc)
                 if self._ops_notifier is not None:

@@ -89,6 +89,16 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.ask(client), ["backup"])
         self.assertEqual(self.limiter.cooldown_remaining_sec(), 0)
 
+    async def test_entries_can_name_the_model_that_wrote_them(self) -> None:
+        client = self.client(**BACKUP)
+        await self.ask(client, "extract")
+        self.assertEqual(client.last_extraction_model, "backup-model")
+        await self.ask(client, "digest_brief")
+        self.down.clear()
+        self.clock = 301.0
+        await self.ask(client, "extract_reduce")
+        self.assertNotEqual(client.last_extraction_model, "backup-model")
+
     async def test_it_returns_once_the_main_endpoint_is_back(self) -> None:
         client = self.client(**BACKUP)
         await self.ask(client)

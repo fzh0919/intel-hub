@@ -6,15 +6,16 @@ Intel Hub runs unattended. You interact with it through a private Telegram chat 
 
 ## Schedule
 
-All times are UK local time (`Europe/London`). Each time can be changed in [`config.yaml`](./CONFIGURATION.md#pipeline).
+Times are local time in `time_zone` (default `Europe/London`). The zone and each time can be changed in [`config.yaml`](./CONFIGURATION.md#pipeline).
 
 | Job | When | LLM budget | What it does |
 | :--- | :--- | :--- | :--- |
 | Collection | Every sweep (default hourly per source) | None | Fetches due sources in parallel (at most two minutes each), normalizes to plain text, deduplicates, stores in `raw_items`. |
 | Background worker | Continuously | General pool | Triage scoring in batches of eight, then structured extraction of items above `triage_min_score`. Slows down inside configured peak windows. |
-| Morning brief | Daily 07:15 | Reserved pool | Reports only new overnight developments across the four topics: one `morning_plan` call plans all topics against the last 14 days of issues, then each topic with stories is written as `M1…Mn`. Follow-ups are one line; a `major_turn` is written in full. Quiet topics show `暂无隔夜新增`, and quiet days may be short. Does not claim entries. |
+| Morning brief | Daily 07:15 | Reserved pool | Reports only new overnight developments across your topics: one `morning_plan` call plans all topics against the last 14 days of issues, then each topic with stories is written as `M1…Mn`. Follow-ups are one line; a `major_turn` is written in full. Quiet topics show `暂无隔夜新增`, and quiet days may be short. Does not claim entries. |
 | Evening digest | Daily 20:00 | Reserved pool | Picks the day's stories per topic without padding quiet topics. Deep stories (`E1…En`) get facts, perspectives and community reaction, backed by up to three web searches each; remaining stories go into a short "briefs" column. Repeats of earlier issues with no newer facts are dropped, ordinary follow-ups stay one-line briefs, and same-event stories within the issue are merged. |
-| Weekly review | Sunday 21:30 | Reserved pool | Connects the week's deep stories into storylines and reviews source quality. |
+| Weekly review | Sunday 21:30 | Reserved pool | What changed this week and what it means, the main storylines, a check of last week's outlook, and what to watch next, each with sources. A verdict without a source stays open. |
+| Breaking alerts | Checked every 30 seconds, except between 22:30 and 07:30 | None | Off until you turn them on in `/settings`. Sends an event of 9 points or more that two independent publishers report and that you follow or that is a headline. At most three a day. |
 | Maintenance | Daily 02:15 | None | Backs up the database, then clears raw text older than `RAW_TEXT_RETENTION_DAYS` (metadata and dedup hashes are kept). |
 
 If the service was down at the scheduled time, last evening's digest is still produced before the next morning brief is due, and the weekly review within 48 hours.
@@ -32,7 +33,7 @@ If a briefing is interrupted, the next attempt within three hours keeps the stor
 
 The label counts sources; it does not prove that they are right. Numbers are compared with the text of the sources by code, and statements with a number from nowhere are removed. Names, quotations and conclusions are not checked this way.
 
-Briefings are sent as one self-contained `.html` file (fonts embedded, works offline) plus a short Telegram summary. With `html_briefing_enabled: false` they are sent as full-text messages instead. Evening deep stories can include photos chosen by the synthesis model (`html_evening_images_enabled`); the morning brief is always text-only. Markdown copies are archived under `INTEL_ARCHIVE_DIR`.
+Briefings are sent as one self-contained `.html` file (fonts embedded, works offline) plus a short Telegram summary. The file opens with one lead per story; `全部展开` opens every story, and printing always includes the full text. `在 Telegram 追问` opens the item in the bot. With `html_briefing_enabled: false` they are sent as full-text messages instead. Evening deep stories can include photos chosen by the synthesis model (`html_evening_images_enabled`); the morning brief is always text-only. Markdown copies are archived under `INTEL_ARCHIVE_DIR`.
 
 ## Telegram commands
 
@@ -42,14 +43,18 @@ The bot only answers your own private chat (`TELEGRAM_CHAT_ID`). Most things nee
 - **Read:** press an item's button below a briefing to see its facts, viewpoints and sources.
 - **Ask about one item:** `E6 影响谁` means the latest issue, `12-18 晚 E6 影响谁` that issue.
 - **Save a page:** send its link. `订阅这个网站` below the reply follows the whole site.
+- **Shape the briefings:** press `有用` or `没用` below an item, or `关注` / `少看` for what it is about.
 
 | Command | LLM cost | Description |
 | :--- | :--- | :--- |
-| `/today [topic]` | None | Items of the latest day with a briefing. `topic` is one of `headlines`, `politics`, `finance`, `tech_ai`. |
+| `/today [topic]` | None | Items of the latest day with a briefing. `topic` is the key or name of a section, such as `finance`. |
+| `/follow [name]` | None | Follow a company, person, keyword or section; without a name, list what you follow. |
+| `/mute [7天\|永久] <name>` | None | Leave something out for a while. Also takes a section or a source id. |
+| `/settings` | None | Everything you follow and mute, your ratings, and the switch for breaking alerts. |
 | `/find <words>` | None | Search the archive. Topic and period can be part of the words: `/find 上周 关税 finance`. |
 | `/line <item>` | None | How a story developed over earlier issues, e.g. `/line 12-18 E6`. Also a button below the item. |
 | `/entry <id>` | None | One archive entry with the other reports of the same event. `/split <id>` separates a wrong match. |
-| `/weekly` | None | Latest weekly review. |
+| `/weekly` | None | Latest weekly review with its HTML file. |
 | `/ask <question>` | Reserved pool | Same as typing the question. Uses web search according to `qa_web_mode`; `/ask !…` always does. |
 | `/ask #<id> [question]` | Reserved pool | Ask about one stored entry. |
 | `/new` | None | Start a new subject. |
@@ -60,9 +65,26 @@ The bot only answers your own private chat (`TELEGRAM_CHAT_ID`). Most things nee
 | `/entity <name> [days]` | None | Sentiment timeline of an entity, e.g. `/entity NVDA 30` (default 30 days, max 180). |
 | `/sources` | None | Failing sources first; buttons show, test, stop and start each one. `/sources add <url>` follows a site, feed, YouTube channel or subreddit after showing samples. |
 | `/quota` | None | Today's (UTC) request and token use, and the state of the reserved budget. |
-| `/status` | None | Queue depth by state, database size, last briefing. |
+| `/status` | None | Whether everything works, what does not and what to do about it. Buttons show the details. |
+
+### How preferences work
+
+- Following adds 2 points to an item's rank and shows `因为你关注…`. Ratings move similar items by at most one point and fade out within 30 days.
+- Every issue keeps at least three important stories that you do not follow.
+- Muted items stay out of briefings and alerts. An event of 9 points or more still gets one line. The archive, `/find` and answers are not affected.
+- Scores are stored unchanged; only the order of a briefing depends on your preferences.
+
+## Preview without sending
+
+```bash
+docker compose exec intel-hub python -m src.main --dry-run pm   # or am, weekly
+```
+
+This collects nothing and sends nothing. It writes the briefing from what is stored, saves it under `archives/preview/` and prints it. Its model calls count towards today's budget.
 
 ## Health and monitoring
+
+`python -m src.doctor` checks both configuration files, the model endpoints, the bot, storage, web search and every source, and prints a fix next to each problem. It exits with 1 if something must be fixed. `--no-sources` skips fetching the sources.
 
 ```bash
 docker compose exec intel-hub python -m src.healthcheck

@@ -21,6 +21,7 @@ from src.storage.backup import (
     restore_backup,
 )
 from src.storage.db.core import IntelDatabase
+from src.storage.db.digest_repo import DigestRepo
 from src.storage.db.entity_repo import EntityRepo
 from src.storage.db.migrations import LATEST_VERSION, current_version
 
@@ -43,6 +44,38 @@ class EntityIdTests(unittest.TestCase):
         }.items():
             self.assertEqual(canonical_entity_id(raw), expected)
             self.assertEqual(canonical_entity_id(expected), expected)
+
+
+class UpgradeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_0_5_1_database_opens_and_keeps_its_rows(self) -> None:
+        layout = (Path(__file__).parent / "fixtures" / "schema_v0.5.1.sql").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "intel.db"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.executescript(layout)
+                conn.execute(
+                    "INSERT INTO raw_items (id, source_type, source_id, external_id, title, topic_hint, content_hash,"
+                    " published_at_ms, ingested_at_ms, char_count, status) VALUES (1, 'rss', 's', '1', 't', 'tech_ai',"
+                    " 'h', 1796550000000, 1796550000000, 10, 'EXTRACTED')")
+                conn.execute(
+                    "INSERT INTO digest_runs (uk_date, window_start_ms, window_end_ms, item_count, digest_markdown,"
+                    " archive_path, status, created_at_ms) VALUES ('2026-12-06-pm', 1, 2, 0, '# x', 'a.md', 'SENT', 3)")
+                conn.execute(
+                    "INSERT INTO weekly_reviews (week_key, item_count, review_markdown, archive_path, created_at_ms)"
+                    " VALUES ('2026-W49', 1, '# w', 'w.md', 3)")
+                conn.commit()
+            db = IntelDatabase(path)
+            await db.init()
+            try:
+                issue = await DigestRepo(db).get_digest("2026-12-06-pm")
+                review = await DigestRepo(db).get_weekly_review("2026-W49")
+                async with db.read_conn() as conn:
+                    version = current_version(conn)
+                    broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+            finally:
+                await db.close()
+        assert issue is not None and review is not None
+        self.assertEqual((issue["status"], review["review_markdown"], version, broken), ("SENT", "# w", LATEST_VERSION, []))
 
 
 class MigrationTests(unittest.IsolatedAsyncioTestCase):

@@ -50,6 +50,7 @@ class TelegramClient:
         self._poll_timeout = max(1, int(poll_timeout_sec))
         self._sleep_fn = sleep_fn
         self._username = ""
+        self.poll_failures = 0  # polls that failed in a row
         self._client = httpx.AsyncClient(
             timeout=float(self._poll_timeout + 15),
             follow_redirects=False,
@@ -73,25 +74,29 @@ class TelegramClient:
         try:
             resp = await self._client.get(f"{self._base_url}/getUpdates", params=params)
         except httpx.HTTPError as exc:
-            logger.warning("Telegram getUpdates transport error: %s", redact_text(str(exc), self._secrets))
-            return []
+            return self._poll_failed(f"transport error: {exc}")
 
         if resp.status_code == 409:
             raise TelegramConflictError("Telegram 409 Conflict: duplicate polling consumer active")
         if resp.status_code >= 400:
-            logger.warning(
-                "Telegram getUpdates failed (%s): %s",
-                resp.status_code,
-                redact_text(resp.text[:300], self._secrets),
-            )
-            return []
+            return self._poll_failed(f"HTTP {resp.status_code}: {resp.text[:300]}")
 
         payload = resp.json()
         if not payload.get("ok"):
-            logger.warning("Telegram getUpdates returned ok=false: %s", redact_text(str(payload)[:200], self._secrets))
-            return []
+            return self._poll_failed(f"ok=false: {str(payload)[:200]}")
+        if self.poll_failures:
+            logger.info("Telegram getUpdates works again after %d failure(s)", self.poll_failures)
+            self.poll_failures = 0
         result = payload.get("result")
         return result if isinstance(result, list) else []
+
+    def _poll_failed(self, reason: str) -> list[dict[str, Any]]:
+        """Count a failed poll, and log it only at 1, 2, 4, 8… in a row so that an outage cannot fill the log."""
+        self.poll_failures += 1
+        if self.poll_failures.bit_count() == 1:
+            logger.warning(
+                "Telegram getUpdates failed %d time(s) in a row: %s", self.poll_failures, redact_text(reason, self._secrets))
+        return []
 
     async def _call(self, method: str, **request: Any) -> httpx.Response | None:
         """POST one Bot API method, waiting out rate limits; None means the transport failed."""
