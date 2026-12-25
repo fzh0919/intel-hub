@@ -41,7 +41,13 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 | `app_state` | Small persistent values, such as the last handled Telegram update. |
 | `llm_usage_logs` | Per-call requests and tokens by stage, used for the daily budget and `/quota`. |
 
-**Cursor briefings and repetition control.** The evening digest picks from entries whose `digest_id` is still unassigned (bounded by `evening_candidate_max_age_hours`) and claims the ones it uses, so a late or re-run digest neither skips nor repeats items. The morning brief reads only unclaimed entries without claiming them, plans across all topics with memory of the previous day's issues, and reports only new overnight developments; same-event stories within an issue are deduplicated by a strict matcher in `common/story_match.py` ([ADR 0006](./adr/0006-story-identity-and-repetition.md)). A run key that already exists in `digest_runs` is not synthesized again. See [ADR 0003](./adr/0003-raw-vs-extracted-and-bitemporal.md).
+**Cursor briefings and repetition control.** The evening digest picks from entries whose `digest_id` is still unassigned (bounded by `evening_candidate_max_age_hours`) and claims the ones it uses, so a late or re-run digest neither skips nor repeats items. The morning brief reads only unclaimed entries without claiming them, plans across all topics with memory of the last 14 days of issues, and reports only new overnight developments; same-event stories within an issue are deduplicated by a strict matcher in `common/story_match.py` ([ADR 0006](./adr/0006-story-identity-and-repetition.md)). A run key that already exists in `digest_runs` is not synthesized again. See [ADR 0003](./adr/0003-raw-vs-extracted-and-bitemporal.md).
+
+**Events.** After extraction, `engine/event_linker.py` attaches an entry to an event when headline and entities match the strict rule within 72 hours and neither a number nor a direction (`加息`/`降息`) contradicts it. Near-identical texts are found by SimHash and confirmed by overlap; they reuse the original extraction. Unclear pairs stay apart. `engine/event_pool.py` offers briefings one candidate per event when `event_merging` is `on`.
+
+**Evidence.** `pipeline/evidence.py` runs after writing. It compares numbers with the source texts (`common/numbers.py`) and counts independent publishers. The model cannot set a label. See [ADR 0007](./adr/0007-events-and-evidence.md).
+
+**Drafts.** `pipeline/drafts.py` keeps the plan, web evidence and finished stories of an uncommitted issue in `app_state`, so that a retry writes only what is missing.
 
 ## Scheduling
 

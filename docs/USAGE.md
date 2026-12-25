@@ -11,13 +11,26 @@ All times are UK local time (`Europe/London`). Each time can be changed in [`con
 | Job | When | LLM budget | What it does |
 | :--- | :--- | :--- | :--- |
 | Collection | Every sweep (default hourly per source) | None | Fetches due sources in parallel (at most two minutes each), normalizes to plain text, deduplicates, stores in `raw_items`. |
-| Background worker | Continuously | General pool | Triage scoring, then structured extraction of items above `triage_min_score`. Slows down inside configured peak windows. |
-| Morning brief | Daily 07:15 | Reserved pool | Reports only new overnight developments across the four topics: one `morning_plan` call plans all topics against the previous day's issues, then each topic with stories is written as `M1…Mn`. Follow-ups are one line; a `major_turn` is written in full. Quiet topics show `暂无隔夜新增`, and quiet days may be short. Does not claim entries. |
-| Evening digest | Daily 20:00 | Reserved pool | Picks the day's stories per topic without padding quiet topics. Deep stories (`E1…En`) get facts, perspectives and community reaction, backed by up to three web searches each; remaining stories go into a short "briefs" column. Repeats of yesterday evening with no newer facts are dropped, ordinary follow-ups stay one-line briefs, and same-event stories within the issue are merged. |
+| Background worker | Continuously | General pool | Triage scoring in batches of eight, then structured extraction of items above `triage_min_score`. Slows down inside configured peak windows. |
+| Morning brief | Daily 07:15 | Reserved pool | Reports only new overnight developments across the four topics: one `morning_plan` call plans all topics against the last 14 days of issues, then each topic with stories is written as `M1…Mn`. Follow-ups are one line; a `major_turn` is written in full. Quiet topics show `暂无隔夜新增`, and quiet days may be short. Does not claim entries. |
+| Evening digest | Daily 20:00 | Reserved pool | Picks the day's stories per topic without padding quiet topics. Deep stories (`E1…En`) get facts, perspectives and community reaction, backed by up to three web searches each; remaining stories go into a short "briefs" column. Repeats of earlier issues with no newer facts are dropped, ordinary follow-ups stay one-line briefs, and same-event stories within the issue are merged. |
 | Weekly review | Sunday 21:30 | Reserved pool | Connects the week's deep stories into storylines and reviews source quality. |
 | Maintenance | Daily 02:15 | None | Backs up the database, then clears raw text older than `RAW_TEXT_RETENTION_DAYS` (metadata and dedup hashes are kept). |
 
 If the service was down at the scheduled time, last evening's digest is still produced before the next morning brief is due, and the weekly review within 48 hours.
+
+If a briefing is interrupted, the next attempt within three hours keeps the stories that were already written.
+
+### What the labels mean
+
+| Label | Meaning |
+| :--- | :--- |
+| `多源印证（N 家）` | N independent publishers. Reprints of one text count once; Hacker News and Reddit do not count. A web page counts only if it states a number the story uses. |
+| `单一来源` | One publisher. |
+| `仅社区讨论` | Only discussion threads. |
+| `未复核` | The model was unavailable; you see the stored summary. |
+
+The label counts sources; it does not prove that they are right. Numbers are compared with the text of the sources by code, and statements with a number from nowhere are removed. Names, quotations and conclusions are not checked this way.
 
 Briefings are sent as one self-contained `.html` file (fonts embedded, works offline) plus a short Telegram summary. With `html_briefing_enabled: false` they are sent as full-text messages instead. Evening deep stories can include photos chosen by the synthesis model (`html_evening_images_enabled`); the morning brief is always text-only. Markdown copies are archived under `INTEL_ARCHIVE_DIR`.
 
@@ -34,6 +47,8 @@ The bot only answers your own private chat (`TELEGRAM_CHAT_ID`). Most things nee
 | :--- | :--- | :--- |
 | `/today [topic]` | None | Items of the latest day with a briefing. `topic` is one of `headlines`, `politics`, `finance`, `tech_ai`. |
 | `/find <words>` | None | Search the archive. Topic and period can be part of the words: `/find 上周 关税 finance`. |
+| `/line <item>` | None | How a story developed over earlier issues, e.g. `/line 12-18 E6`. Also a button below the item. |
+| `/entry <id>` | None | One archive entry with the other reports of the same event. `/split <id>` separates a wrong match. |
 | `/weekly` | None | Latest weekly review. |
 | `/ask <question>` | Reserved pool | Same as typing the question. Uses web search according to `qa_web_mode`; `/ask !…` always does. |
 | `/ask #<id> [question]` | Reserved pool | Ask about one stored entry. |

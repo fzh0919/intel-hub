@@ -4,6 +4,34 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
+## [0.8.0] - Unreleased
+
+A content release: fewer repeats, and every story says what it rests on.
+
+### Added
+
+- Evidence labels, set by code: `多源印证（N 家）` (independent publishers), `单一来源`, `仅社区讨论` or `未复核` (the model failed and a stored summary is shown). Reprints and discussion threads do not count as sources. They replace the fixed heading `核实事实`.
+- Every checkable number in a briefing is looked up in its sources, across notations (`3.5 亿` and `$347.8 million`, `50 个基点` and `0.5%`). A statement whose number no source contains is removed; if nothing else would remain it is marked `（数字未能核对）`.
+- `30 秒速览` at the top of each briefing: the three leading stories in one sentence each.
+- Storylines: stories continue reports of the last 14 days instead of only the day before, and the `故事线` button (`/line`) lists how a story developed.
+- Reports of the same event are grouped. An entry shows the other reports, `这条不是同一件事` separates a wrong match, and `/status` counts both. Briefings use the groups only with `event_merging: on`; the default `shadow` lets you check them first.
+- An evening with nothing worth reporting says why instead of being filled up.
+- `scripts/compare_extractors.py` compares article extraction on saved pages.
+
+### Changed
+
+- Items are scored eight per request; whatever the model skips or gets wrong is scored alone. A reprint reuses the extraction of the original.
+- Articles are read with trafilatura, so menus and teasers no longer reach the model. `article_extractor: builtin` restores the old extraction.
+- Answers resolve references against the archive: an unknown one is shown as `（出处无法核对）` instead of disappearing, and an answer without any says so. When the evidence does not settle a question, the answer gives a conclusion, its basis and what was not found. One event takes at most two of the places in an answer.
+- An interrupted briefing continues from its finished stories for up to three hours.
+- The text behind entries used in a briefing is kept for 90 days. Everything else still follows `RAW_TEXT_RETENTION_DAYS`.
+
+### Upgrade
+
+- New tables and one new column are added on first start; stored rows do not change, and 0.7.0 can open the database again.
+- After a few days with `event_merging: shadow`, look at some groups in `/entry`, then set `on`.
+- New dependency: trafilatura (Apache-2.0) with lxml.
+
 ## [0.7.0] - Unreleased
 
 An interaction release: reading, asking, finding old news and managing sources no longer need typed commands.
