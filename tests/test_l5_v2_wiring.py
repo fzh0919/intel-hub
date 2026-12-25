@@ -93,6 +93,14 @@ class FakeDigestRepo:
         rows = [row for row in self.weekly.values() if not row.get("telegram_sent_at_ms")]
         return max(rows, key=lambda row: str(row["week_key"]), default=None)
 
+    async def get_previous_weekly(self, week_key: str) -> dict[str, Any] | None:
+        return None
+
+    async def update_weekly_delivery(
+        self, week_key: str, *, sent_chunks: int = 0, doc_sent: bool = False, sent_at_ms: int | None = None
+    ) -> None:
+        self.weekly.setdefault(week_key, {})["telegram_sent_at_ms"] = sent_at_ms
+
     async def save_weekly_review(self, **kwargs: Any) -> None:
         self.weekly[str(kwargs["week_key"])] = {**kwargs, "telegram_sent_at_ms": kwargs.get("sent_at_ms")}
 

@@ -17,14 +17,11 @@ from src.common.schemas import (
     MorningPlan,
     MorningPlanItem,
     MorningSectionSummary,
-    WeeklyMetaResult,
-    WeeklyTrajectoryItem,
 )
 from src.pipeline.briefing_prompts import build_evening_selection_prompts, build_story_dossier_prompts
 from src.pipeline.digest_synthesizer import _story_links, run_daily_digest
 from src.pipeline.llm_client import SchemaValidationError, TransientLLMError
 from src.pipeline.morning_digest import _truncate_sentence, run_morning_brief
-from src.pipeline.weekly_meta import run_weekly_meta
 
 NOW_MS = 1_796_567_520_000
 MORNING_KEY = "2026-12-07-am"
@@ -85,6 +82,14 @@ class FakeDigestRepo:
 
     async def get_weekly_review(self, week_key: str) -> dict[str, Any] | None:
         return self.weekly.get(week_key)
+
+    async def get_previous_weekly(self, week_key: str) -> dict[str, Any] | None:
+        return None
+
+    async def update_weekly_delivery(
+        self, week_key: str, *, sent_chunks: int = 0, doc_sent: bool = False, sent_at_ms: int | None = None
+    ) -> None:
+        self.weekly[week_key]["telegram_sent_at_ms"] = sent_at_ms
 
     async def save_weekly_review(self, **kwargs: Any) -> None:
         self.weekly[str(kwargs["week_key"])] = dict(kwargs)
@@ -883,61 +888,6 @@ class DigestsV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(story["expert_query"], "Fed analyst view")
         self.assertEqual(story["enrichment_stats"]["community_tavily_hits"], 1)
         self.assertEqual([label for label, _ in story["links"]], ["原文1", "核实1", "讨论1", "观点1"])
-
-    async def test_weekly_review_keeps_full_summary_beyond_2200_chars(self) -> None:
-        weekly_entries = [_entry(31, "finance", headline="周度宏观")]
-        stories = [{
-            "story_code": "E2", "topic": "finance", "uk_date": "2026-12-03",
-            "headline": "Weekly Story A", "facts_text": "周一线索，周中反转。",
-            "perspectives_text": "两方立场", "community_text": "社区讨论",
-            "storyline_key": "weekly-a", "entry_ids": [31],
-        }]
-        long_summary = (
-            "开篇：本周主线清晰。\n\n"
-            + "细节复盘。" * 2000
-            + "\n\nTAIL-MARKER-END"
-        )
-        self.assertGreater(len(long_summary), 2200)
-        result = WeeklyMetaResult(
-            headline="本周主线：AI 资本开支与央行路径",
-            trajectories=[WeeklyTrajectoryItem(
-                storyline_key="weekly-a", topic="finance", title="AI 资本开支加速",
-                timeline_zh="周一提速，周三回调，周五再创新高。",
-                current_state_zh="市场仍在消化指引。", watch_next_zh="关注下周订单数据。",
-            )],
-            narrative_shifts=["从供给约束转向需求验证"],
-            recurring_signals=["NVDA 反复领涨"],
-            source_quality_notes=["Reuters 最快，社交噪音偏高"],
-            summary_markdown=long_summary,
-        )
-        llm = ScriptedLLM({"weekly_meta": result})
-        digest_repo = FakeDigestRepo()
-        story_repo = FakeStoryRepo(recent=stories)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            archive = FakeArchive(Path(tmp))
-            res = await run_weekly_meta(
-                llm_client=llm, intel_repo=FakeIntelRepo({}, weekly=weekly_entries),
-                digest_repo=digest_repo, markdown_archive=archive, story_repo=story_repo,
-                week_key="2026-W49", now_ms=NOW_MS,
-            )
-            self.assertIn("2026-W49", archive.weekly)
-
-        self.assertEqual(res["status"], "synthesized")
-        self.assertGreaterEqual(len(res["telegram_chunks"]), 2)
-        joined = "".join(res["telegram_chunks"])
-        self.assertIn("TAIL-MARKER-END", joined)
-        self.assertNotIn("完整内容见归档", joined)
-        self.assertIn("本周核心主线走势", joined)
-        self.assertIn("趋势变化与反复信号", joined)
-        self.assertIn("深度复盘", joined)
-
-        self.assertEqual(story_repo.recent_calls[-1]["edition"], "evening")
-        self.assertEqual(story_repo.recent_calls[-1]["limit"], 100)
-        self.assertEqual(story_repo.recent_calls[-1]["tier"], "deep")
-        self.assertIn("Weekly Story A", llm.calls[-1]["user_prompt"])
-        saved = digest_repo.weekly["2026-W49"]
-        self.assertGreaterEqual(json.dumps(saved["telegram_chunks"], ensure_ascii=False).count("TAIL-MARKER-END"), 1)
 
 
 if __name__ == "__main__":

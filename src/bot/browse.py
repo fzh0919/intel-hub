@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import html
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 from src.bot.preference_commands import story_actions
@@ -41,6 +43,13 @@ def story_buttons(stories: list[dict[str, Any]]) -> Buttons:
     """One button per briefing item; each stays tied to its own issue."""
     return in_rows(
         (Button(str(story["story_code"]), f"/story {story['uk_date']} {story['story_code']}") for story in stories), 5)
+
+
+def weekly_buttons(review: dict[str, Any] | None) -> Buttons:
+    """One button per briefing item that the main lines of a weekly review rest on."""
+    sources = [source for thread in (review or {}).get("threads") or [] for source in thread["sources"] if source.get("code")]
+    labels = {f"/story {source['run_key'][:10]} {source['code']}": str(source["label"]) for source in sources}
+    return in_rows((Button(label, command) for command, label in list(labels.items())[:12]), 3)
 
 
 class Browser:
@@ -140,9 +149,15 @@ class Browser:
         review = await self._digest_repo.get_latest_weekly()
         if not review:
             return CommandPlan(["还没有周报，每周日生成。"])
-        lines = str(review["review_markdown"]).splitlines()
-        blocks = [html.escape(line.replace("**", ""), quote=True) for line in lines if line.strip()]
-        return CommandPlan(split_telegram_html(blocks, header=f"<b>周报 {html.escape(review['week_key'])}</b>"))
+        week_key, page = str(review["week_key"]), str(review.get("html_archive_path") or "")
+        try:
+            chunks = [str(chunk) for chunk in json.loads(review.get("telegram_chunks_json") or "[]")]
+            content = json.loads(review.get("review_json") or "{}")
+        except ValueError:
+            chunks, content = [], {}
+        return CommandPlan(
+            chunks or [f"周报 {html.escape(week_key)} 没有保存可显示的内容。"], buttons=weekly_buttons(content),
+            html_path=page if page and Path(page).is_file() else None, doc_filename=f"intel-hub-{week_key}.html")
 
     # --- Archive ----------------------------------------------------------------------
 

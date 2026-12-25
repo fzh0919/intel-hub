@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Any, Literal
 
-from src.bot.browse import story_buttons
+from src.bot.browse import story_buttons, weekly_buttons
 from src.bot.replies import Buttons
 from src.briefing_preview import PreviewDigestRepo, PreviewStoryRepo
 from src.common.time_utils import ms_to_uk_date, ms_to_uk_dt, now_utc_ms, shift_uk_date, uk_local_ms
@@ -121,6 +121,7 @@ class BriefingService:
                 week_key=week_key,
                 min_score=self._digest_min_score,
                 now_ms=ts_ms,
+                options=await self._html_options(),
             )
             return await self._deliver_weekly(res)
 
@@ -169,11 +170,7 @@ class BriefingService:
             "uk_date": uk_date,
             "now_ms": ts_ms,
             "on_progress": self._on_progress,
-            "options": HtmlOptions(
-                enabled=cfg.html_briefing_enabled, embed_fonts=cfg.html_embed_fonts,
-                bilingual=cfg.html_bilingual_enabled, images=cfg.html_evening_images_enabled,
-                max_photos=cfg.html_evening_max_photos, fonts_dir=self._settings.INTEL_FONTS_DIR,
-                bot_username=await self._bot_username()),
+            "options": await self._html_options(),
             "phase_deadline_mono": deadline,
             "state_repo": self._state_repo,
             **overrides,
@@ -199,9 +196,12 @@ class BriefingService:
             candidate_max_age_hours=cfg.evening_candidate_max_age_hours,
         )
 
-    async def _bot_username(self) -> str:
-        lookup = getattr(self._tg, "get_username", None)
-        return str(await lookup()) if lookup is not None else ""
+    async def _html_options(self) -> HtmlOptions:
+        cfg, lookup = self._cfg, getattr(self._tg, "get_username", None)
+        return HtmlOptions(
+            enabled=cfg.html_briefing_enabled, embed_fonts=cfg.html_embed_fonts, bilingual=cfg.html_bilingual_enabled,
+            images=cfg.html_evening_images_enabled, max_photos=cfg.html_evening_max_photos,
+            fonts_dir=self._settings.INTEL_FONTS_DIR, bot_username=str(await lookup()) if lookup is not None else "")
 
     async def _run_preview(self, edition: Edition, *, ts_ms: int, uk_date: str) -> dict[str, Any]:
         deadline = self._mono_fn() + SYNTHESIS_TIMEOUT_SEC
@@ -299,21 +299,24 @@ class BriefingService:
         return res
 
     async def _deliver_weekly(self, res: dict[str, Any]) -> dict[str, Any]:
+        """Deliver a weekly review like a briefing: a retry continues where the last attempt stopped."""
         chunks = res.get("telegram_chunks") or []
         if res.get("status") not in {"synthesized", "empty"} or not chunks:
             return res
-        week_key = str(res["week_key"])
-        sent_ok = self._tg is None or await self._tg.send_chunks(
-            self._settings.TELEGRAM_CHAT_ID, chunks, parse_mode="HTML")
-        res["telegram_sent"] = sent_ok
-        if sent_ok:
-            await self._digest_repo.save_weekly_review(
-                week_key=week_key,
-                item_count=int(res.get("item_count") or 0),
-                review_markdown=str(res.get("review_markdown") or ""),
-                archive_path=str(res.get("archive_path") or ""),
-                sent_at_ms=self._now_ms_fn(),
-            )
+        week_key, repo = str(res["week_key"]), self._digest_repo
+
+        async def _progress(sent_count: int) -> None:
+            await repo.update_weekly_delivery(week_key, sent_chunks=sent_count)
+
+        async def _doc_sent() -> None:
+            await repo.update_weekly_delivery(week_key, doc_sent=True)
+
+        res["telegram_sent"] = await self._send(
+            date=week_key, chunks=chunks, html_path=res.get("html_archive_path"),
+            start_at=min(int(res.get("sent_chunks") or 0), len(chunks)), doc_already_sent=bool(res.get("telegram_doc_sent")),
+            on_chunk_sent=_progress, on_doc_sent=_doc_sent, buttons=weekly_buttons(res.get("review")))
+        if res["telegram_sent"]:
+            await repo.update_weekly_delivery(week_key, sent_chunks=len(chunks), sent_at_ms=self._now_ms_fn())
         elif self._ops is not None:
             await self._ops.send(
                 f"Failed to send weekly review {week_key} to Telegram",

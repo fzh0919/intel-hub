@@ -78,6 +78,14 @@ class StubDigestRepo:
     async def get_weekly_review(self, week_key: str) -> dict[str, Any] | None:
         return self.weekly.get(week_key)
 
+    async def get_previous_weekly(self, week_key: str) -> dict[str, Any] | None:
+        return None
+
+    async def update_weekly_delivery(
+        self, week_key: str, *, sent_chunks: int = 0, doc_sent: bool = False, sent_at_ms: int | None = None
+    ) -> None:
+        self.weekly[week_key]["telegram_sent_at_ms"] = sent_at_ms
+
     async def save_weekly_review(self, **kwargs: Any) -> None:
         self.weekly[kwargs["week_key"]] = kwargs
 

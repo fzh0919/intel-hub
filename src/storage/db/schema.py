@@ -168,6 +168,10 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         archive_path TEXT NOT NULL,
         telegram_sent_at_ms INTEGER,
         telegram_chunks_json TEXT,
+        review_json TEXT,
+        html_archive_path TEXT,
+        sent_chunks INTEGER NOT NULL DEFAULT 0,
+        telegram_doc_sent INTEGER NOT NULL DEFAULT 0,
         created_at_ms INTEGER NOT NULL
     );
     """,
@@ -345,6 +349,10 @@ _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "weekly_reviews": (
         ("telegram_chunks_json", "TEXT"),
+        ("review_json", "TEXT"),
+        ("html_archive_path", "TEXT"),
+        ("sent_chunks", "INTEGER NOT NULL DEFAULT 0"),
+        ("telegram_doc_sent", "INTEGER NOT NULL DEFAULT 0"),
     ),
     "digest_stories": (
         ("fact_query", "TEXT"),

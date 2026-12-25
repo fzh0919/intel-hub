@@ -294,26 +294,47 @@ class BriefStorySummary(BaseModel):
     brief: str = Field(..., min_length=1, max_length=900)  # prompt 要求 <=5 句；900 为宽松上限，不做截断
 
 
-class WeeklyTrajectoryItem(BaseModel):
-    """One multi-day story trajectory threaded across the week."""
+class WeeklyChange(BaseModel):
+    """One thing that is different from a week ago."""
 
-    storyline_key: str = Field(..., min_length=1, max_length=80)
+    text: str = Field(..., min_length=1, max_length=400)
+    sources: list[str] = Field(default_factory=list, max_length=6)
+
+
+class WeeklyThread(BaseModel):
+    """One of the week's main lines, told across several days."""
+
     topic: TopicType
-    title: str = Field(..., min_length=1, max_length=160)
-    timeline_zh: str = Field(..., min_length=1, max_length=2500)
-    current_state_zh: str = Field(..., min_length=1, max_length=1000)
-    watch_next_zh: str = Field(default="", max_length=800)
+    title: str = Field(..., min_length=1, max_length=120)
+    story: str = Field(..., min_length=1, max_length=2500)
+    judgement: str = Field(default="", max_length=500)
+    sources: list[str] = Field(default_factory=list, max_length=8)
 
 
-class WeeklyMetaResult(BaseModel):
-    """Stage 4 Sunday weekly trajectory meta-review output (backward-compatible fields)."""
+class WeeklyCheck(BaseModel):
+    """What became of something the previous review said."""
+
+    statement: str = Field(..., max_length=8)
+    verdict: Literal["right", "wrong", "open"] = "open"
+    note: str = Field(default="", max_length=400)
+    sources: list[str] = Field(default_factory=list, max_length=6)
+
+
+class WeeklyOutlook(BaseModel):
+    """Something to watch next week, worded so that it can be checked afterwards."""
+
+    text: str = Field(..., min_length=1, max_length=300)
+    by: str = Field(default="", max_length=40)
+
+
+class WeeklyReview(BaseModel):
+    """The weekly review: what changed, three main lines, last week's mistakes and what to watch."""
 
     headline: str = Field(..., min_length=1, max_length=200)
-    trajectories: list[WeeklyTrajectoryItem] = Field(default_factory=list, max_length=10)
-    narrative_shifts: list[str] = Field(default_factory=list, max_length=10)
-    recurring_signals: list[str] = Field(default_factory=list, max_length=10)
-    source_quality_notes: list[str] = Field(default_factory=list, max_length=10)
-    summary_markdown: str = Field(..., min_length=1, max_length=12000)
+    changed: list[WeeklyChange] = Field(default_factory=list, max_length=8)
+    threads: list[WeeklyThread] = Field(default_factory=list, max_length=6)
+    checks: list[WeeklyCheck] = Field(default_factory=list, max_length=20)
+    outlook: list[WeeklyOutlook] = Field(default_factory=list, max_length=8)
 
 
 class QaCitation(BaseModel):

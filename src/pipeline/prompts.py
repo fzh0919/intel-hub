@@ -304,52 +304,6 @@ def build_digest_prompts(
     return system, user
 
 
-def build_weekly_meta_prompts(
-    *,
-    week_key: str,
-    entries: list[dict[str, Any]],
-    daily_digests: list[dict[str, Any]],
-    now_ms: int | None = None,
-) -> tuple[str, str]:
-    """Build Stage 4 Sunday weekly meta-review prompts."""
-    nonce = secrets.token_hex(6)
-    compact_entries = [
-        {
-            "id": row["id"],
-            "topic": row.get("topic"),
-            "score": row.get("importance_score"),
-            "stance": row.get("stance"),
-            "title_zh": scrub_untrusted_tags(str(row.get("title_zh", ""))),
-            "summary_zh": scrub_untrusted_tags(str(row.get("summary_zh", ""))[:350]),
-            "source_id": row.get("source_id", ""),
-            "published_local": ms_to_iso_uk(int(row["published_at_ms"])),
-        }
-        for row in entries[:80]
-    ]
-    compact_digests = [
-        {
-            "uk_date": d.get("uk_date"),
-            "excerpt": scrub_untrusted_tags(str(d.get("digest_markdown", ""))[:1200]),
-        }
-        for d in daily_digests[:7]
-    ]
-    payload = json.dumps({"entries": compact_entries, "daily_digests": compact_digests}, ensure_ascii=False)
-    wrapped, _ = wrap_untrusted(payload, nonce=nonce)
-    schema = (
-        '{"headline": str(<=180), "narrative_shifts": [str](<=8), '
-        '"recurring_signals": [str](<=8), "source_quality_notes": [str](<=8), '
-        '"summary_markdown": str(<=6000)}'
-    )
-    system = _system_guard(nonce, schema, now_ms=now_ms)
-    user = (
-        f"Write the {week_key} Sunday weekly review for a personal {hub_scope()} "
-        f"intelligence hub: thread multi-day narrative shifts, recurring "
-        f"high-signal signals, and source signal-to-noise notes. {_READABLE_ZH_STYLE}\n"
-        f"{wrapped}"
-    )
-    return system, user
-
-
 def _pack_qa_snippets(
     candidates: list[dict[str, Any]],
     web_results: list[dict[str, Any]] | None,

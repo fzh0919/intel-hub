@@ -215,44 +215,52 @@ class DigestRepo:
             ).fetchone()
         return dict(row) if row else None
 
+    async def get_previous_weekly(self, week_key: str) -> dict[str, Any] | None:
+        """Return the newest review before a week that kept its structured content."""
+        async with self.db.read_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM weekly_reviews WHERE week_key < ? AND review_json IS NOT NULL ORDER BY week_key DESC LIMIT 1",
+                (week_key,)).fetchone()
+        return dict(row) if row else None
+
     async def save_weekly_review(
-        self,
-        *,
-        week_key: str,
-        item_count: int,
-        review_markdown: str,
-        archive_path: str,
-        sent_at_ms: int | None = None,
-        telegram_chunks: list[str] | None = None,
+        self, *, week_key: str, item_count: int, review_markdown: str, archive_path: str,
+        telegram_chunks: list[str], review: dict[str, Any] | None = None, html_archive_path: str | None = None,
         created_at_ms: int | None = None,
     ) -> None:
-        """Upsert weekly_reviews record idempotently by week_key."""
-        now_ms = created_at_ms if created_at_ms is not None else now_utc_ms()
-        chunks_json = json.dumps(telegram_chunks, ensure_ascii=False) if telegram_chunks is not None else None
+        """Store a finished review; one that is already on its way to the reader is left alone."""
         async with self.db.write_tx() as conn:
             conn.execute(
                 """
                 INSERT INTO weekly_reviews (
-                    week_key, item_count, review_markdown, archive_path,
-                    telegram_sent_at_ms, telegram_chunks_json, created_at_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    week_key, item_count, review_markdown, archive_path, telegram_chunks_json, review_json,
+                    html_archive_path, created_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(week_key) DO UPDATE SET
-                    item_count = excluded.item_count,
-                    review_markdown = excluded.review_markdown,
-                    archive_path = excluded.archive_path,
-                    telegram_chunks_json = COALESCE(excluded.telegram_chunks_json, weekly_reviews.telegram_chunks_json),
-                    telegram_sent_at_ms = COALESCE(excluded.telegram_sent_at_ms, weekly_reviews.telegram_sent_at_ms)
+                    item_count = excluded.item_count, review_markdown = excluded.review_markdown,
+                    archive_path = excluded.archive_path, telegram_chunks_json = excluded.telegram_chunks_json,
+                    review_json = excluded.review_json, html_archive_path = excluded.html_archive_path
+                WHERE telegram_sent_at_ms IS NULL AND sent_chunks = 0
                 """,
                 (
-                    week_key,
-                    item_count,
-                    review_markdown,
-                    archive_path,
-                    sent_at_ms,
-                    chunks_json,
-                    now_ms,
+                    week_key, item_count, review_markdown, archive_path, json.dumps(telegram_chunks, ensure_ascii=False),
+                    json.dumps(review, ensure_ascii=False) if review else None, html_archive_path,
+                    created_at_ms if created_at_ms is not None else now_utc_ms(),
                 ),
             )
+
+    async def update_weekly_delivery(
+        self, week_key: str, *, sent_chunks: int = 0, doc_sent: bool = False, sent_at_ms: int | None = None
+    ) -> None:
+        """Record how far the delivery of a review got, so that a retry continues from there."""
+        async with self.db.write_tx() as conn:
+            conn.execute(
+                """
+                UPDATE weekly_reviews SET sent_chunks = MAX(sent_chunks, ?), telegram_doc_sent = MAX(telegram_doc_sent, ?),
+                    telegram_sent_at_ms = COALESCE(telegram_sent_at_ms, ?)
+                WHERE week_key = ?
+                """,
+                (int(sent_chunks), int(doc_sent), sent_at_ms, week_key))
 
     async def log_llm_usage(
         self,

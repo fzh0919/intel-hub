@@ -15,12 +15,11 @@ from src.common.text_norm import first_sentence
 from src.common.topics import TOPIC_LABELS, TOPIC_LABELS_EN
 from src.pipeline.html_blocks import _esc
 from src.pipeline.html_i18n import Loc, format_en_masthead_date, section_count_en
-from src.pipeline.html_script import EDITORIAL_JS, THEME_JS
+from src.pipeline.html_page import expand_button, page
 from src.pipeline.html_story import (
     Issue, _code_parts, _group, _is_ordinary_follow_up, _ranked_highlights, _sort_follow_ups, _topic_of, clean_ai_opener,
     format_cn_masthead_date, render_evening_story, render_morning_story,
 )
-from src.pipeline.html_styles import EDITORIAL_CSS
 
 
 def _topic_label(loc: Loc, topic: str) -> str:
@@ -57,11 +56,7 @@ def _highlights_html(stories: list[dict[str, Any]], entries_by_id: dict[int, dic
 def _nav_html(counts: list[tuple[str, int]], loc: Loc) -> str:
     links = "".join(f'<a href="#sec-{topic}">{_topic_label(loc, topic)}'
                     f'<span class="j-cnt">{count}</span></a>' for topic, count in counts)
-    return f'<nav class="jump-line"{loc.attr("aria-label", "板块跳转", "Sections")}>{links}{_expand_button(loc)}</nav>'
-
-
-def _expand_button(loc: Loc) -> str:
-    return f'<button type="button" class="expand-all" aria-pressed="false">{loc.ui("全部展开", "Expand all")}</button>'
+    return f'<nav class="jump-line"{loc.attr("aria-label", "板块跳转", "Sections")}>{links}{expand_button(loc)}</nav>'
 
 
 def _rail_html(groups: list[tuple[str, list[dict[str, Any]]]], edition: str, loc: Loc) -> str:
@@ -75,7 +70,7 @@ def _rail_html(groups: list[tuple[str, list[dict[str, Any]]]], edition: str, loc
                          f'<span>{loc.rail(ask, str(story.get("headline") or ""))}</span></a>')
         blocks.append(f'<div class="rail-group"><div class="rail-sec">{_topic_label(loc, topic)}</div>'
                       f'{"".join(links)}</div>')
-    return _expand_button(loc) + "".join(blocks) if blocks else ""
+    return expand_button(loc) + "".join(blocks) if blocks else ""
 
 
 def _previous_link(issue: Issue, target_date: str) -> str:
@@ -96,49 +91,13 @@ def _document(*, issue: Issue, target_date: str, highlights: str, counts: list[t
     loc, edition = issue.loc, issue.edition
     zh, en, en_brand = (("深度晚报", "Evening Dossier", "EVENING DOSSIER") if edition == "evening"
                         else ("晨报速览", "Morning Brief", "MORNING BRIEF"))
-    title = f"Intel Hub {zh} · {target_date}"
-    brand = loc.ui(f"INTEL HUB · {zh}", f"INTEL HUB · {en_brand}")
-    date_label = loc.ui(format_cn_masthead_date(target_date, edition), format_en_masthead_date(target_date, edition))
-    colophon = loc.colophon(issue.run_key, funnel_stats, sum(count for _, count in counts))
-    return f"""<!DOCTYPE html>
-<html lang="zh-CN" data-accent="oxblood" data-font="sm"{loc.html_attrs(title, f"Intel Hub {en} · {target_date}")}>
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>{_esc(title)}</title>
-<style>{font_css}
-{EDITORIAL_CSS}</style>
-<script>{THEME_JS}</script>
-</head>
-<body>
-<a class="skip-link" href="#main">{loc.ui("跳到正文", "Skip to stories")}</a>
-<div class="read-progress" id="read-progress" aria-hidden="true"></div>
-<div class="shell">
-<header class="mast">
-  <div class="mast-bar">
-    <span class="mast-brand">{brand}</span>
-    <div class="mast-tools" role="group"{loc.attr("aria-label", "阅读设置", "Reading settings")}>
-      <button type="button" class="tool-btn" id="btn-accent"{loc.attr("title", "切换主强调色（朱砂 / 墨蓝）", "Switch accent colour")}>{loc.ui("墨蓝", "Navy")}</button>
-      <span class="tool-sep" aria-hidden="true">/</span>
-      <button type="button" class="tool-btn" id="btn-font"{loc.attr("title", "切换字号", "Change text size")}>{loc.ui("字·小", "A-")}</button>
-      <span class="tool-sep" aria-hidden="true">/</span>
-      <button type="button" class="tool-btn" id="btn-theme"{loc.attr("title", "切换暖纸白 / 夜间", "Switch light / dark")}>{loc.ui("夜间", "Dark")}</button>{loc.lang_button()}
-    </div>
-  </div>
-  <h1 class="mast-title">{date_label}</h1>
-  <div class="mast-sub"><span>{issue_time(edition)}</span>{_previous_link(issue, target_date)}</div>
-</header>
-{highlights}
-{_nav_html(counts, loc)}
-<div class="layout-grid">
-<aside class="rail-nav"{loc.attr("aria-label", "本期目录", "In this issue")}>{rail}</aside>
-<main class="main-col" id="main">{main}</main>
-</div>
-<footer class="colophon">{colophon}</footer>
-</div>
-<script>{EDITORIAL_JS}</script>
-</body>
-</html>"""
+    return page(
+        loc=loc, title=(f"Intel Hub {zh} · {target_date}", f"Intel Hub {en} · {target_date}"),
+        brand=(f"INTEL HUB · {zh}", f"INTEL HUB · {en_brand}"),
+        heading=(format_cn_masthead_date(target_date, edition), format_en_masthead_date(target_date, edition)),
+        note=f"<span>{issue_time(edition)}</span>{_previous_link(issue, target_date)}", lead=highlights,
+        nav=_nav_html(counts, loc), rail=rail, main=main, font_css=font_css,
+        colophon=loc.colophon(issue.run_key, funnel_stats, sum(count for _, count in counts)))
 
 
 def _order(groups: list[tuple[str, list[dict[str, Any]]]], edition: str) -> list[str]:

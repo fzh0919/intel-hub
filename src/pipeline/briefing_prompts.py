@@ -1,4 +1,4 @@
-"""Editorial briefing prompt builders: morning, evening selection/dossier, weekly, story ask (L4)."""
+"""Editorial briefing prompt builders: morning, evening selection/dossier, story ask (L4)."""
 
 from __future__ import annotations
 
@@ -375,61 +375,6 @@ def build_story_dossier_prompts(
         _DOSSIER_USER_RULES
         + (_MAJOR_TURN_NOTE if prior_story or plan_item.major_turn else "")
         + f"{wrapped}"
-    )
-    return system, user
-
-
-def _compact_weekly_story(row: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "uk_date": _safe(row.get("uk_date"), 20),
-        "story_code": _safe(row.get("story_code"), 12),
-        "topic": row.get("topic") or TOPIC_FALLBACK,
-        "headline": _safe(row.get("headline"), 160),
-        "storyline_key": _safe(row.get("storyline_key"), 80),
-        "facts": _safe(row.get("facts_text") or row.get("facts"), 900),
-        "perspectives": _safe(row.get("perspectives_text") or row.get("perspectives"), 600),
-        "community": _safe(row.get("community_text") or row.get("community"), 400),
-        "upgraded_from_morning": bool(row.get("upgraded_from_morning", False)),
-    }
-
-
-def build_weekly_trajectory_prompts(
-    *,
-    week_key: str,
-    stories: list[dict[str, Any]],
-    top_entries: list[dict[str, Any]],
-    now_ms: int | None = None,
-) -> tuple[str, str]:
-    """Build the Sunday weekly trajectory review prompts across multi-day stories."""
-    nonce = secrets.token_hex(6)
-    payload = {
-        "week_key": week_key,
-        "stories_chronological": [_compact_weekly_story(row) for row in stories[:60]],
-        "top_entries": _pack_entries(top_entries, limit=40, summary_chars=450),
-    }
-    wrapped, _ = wrap_untrusted(json.dumps(payload, ensure_ascii=False), nonce=nonce)
-    schema = (
-        '{"headline": str(<=180), "trajectories": [{"storyline_key": str(<=60), "topic": "%s", '
-        '"title": str(<=140), "timeline_zh": str(<=2000), "current_state_zh": str(<=800), '
-        '"watch_next_zh": str(<=600)}](<=8), "narrative_shifts": [str](<=8), '
-        '"recurring_signals": [str](<=8), "source_quality_notes": [str](<=8), '
-        '"summary_markdown": str(<=12000)}'
-    ) % topics_enum()
-    system = _system_guard(nonce, schema, now_ms=now_ms)
-    user = (
-        f"Write the {week_key} Sunday Weekly Trajectory Review. Thread multi-day stories across the week "
-        "instead of listing daily items again: in trajectories, for each multi-day storyline show the "
-        "Monday spark, the mid-week "
-        "pivot (new facts, policy moves, market reaction), the weekend outcome, and what to watch next. "
-        "Group by storyline_key where possible and keep chronological order. Then list narrative_shifts "
-        "(how the dominant framing changed), recurring_signals (themes that kept resurfacing with real "
-        "evidence), and source_quality_notes (which sources were early, noisy, or one-sided). "
-        "summary_markdown is the substantial long-form review: plain-language paragraphs with the actual "
-        "facts, numbers, and unresolved questions; it may run up to 12000 characters, so do not compress "
-        "away real substance. "
-        f"{PLAIN_READABLE_ZH_STYLE} "
-        "No invented facts or URLs. Output JSON only.\n\n"
-        f"{wrapped}"
     )
     return system, user
 

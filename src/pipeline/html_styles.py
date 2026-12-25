@@ -341,6 +341,12 @@ body {
 .more[open] .more-close { display: inline; }
 .story:has(.more[open]) .story-lead { display: none; }
 
+/* Weekly review */
+.week-call { margin: 14px 0 0; padding-left: 12px; border-left: 2px solid var(--accent); }
+.week-call b { margin-right: 10px; color: var(--accent); }
+.kicker .verdict-wrong { color: var(--accent); border-color: var(--accent); }
+.kicker .verdict-right { color: var(--up); border-color: var(--up); }
+
 /* Reachable and visible from the keyboard */
 .skip-link { position: absolute; left: -999px; top: 0; background: var(--paper); color: var(--accent); padding: 12px; z-index: 70; }
 .skip-link:focus { left: 8px; }
