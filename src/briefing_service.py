@@ -199,6 +199,7 @@ class BriefingService:
                 window_hours=cfg.morning_window_hours,
                 tavily_budget=cfg.morning_tavily_budget,
                 max_total_stories=cfg.morning_max_total_stories,
+                source_soft_cap=cfg.morning_source_soft_cap,
             )
         return await run_daily_digest(
             **common,

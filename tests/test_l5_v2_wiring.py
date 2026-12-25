@@ -648,7 +648,8 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
     async def test_digest_run_am_planner_fallback_sends_warn_and_config(self) -> None:
         repo = FakeDigestRepo()
         ops = FakeOps()
-        config = PipelineConfig(morning_max_total_stories=13, evening_candidate_max_age_hours=48)
+        config = PipelineConfig(
+            morning_max_total_stories=13, morning_source_soft_cap=3, evening_candidate_max_age_hours=48)
         morning = self._commands(repo, pipeline_config=config, ops=ops, now_ms=MON_0715_MS)
         evening = self._commands(repo, pipeline_config=config, ops=ops)
         morning_calls: list[dict[str, Any]] = []
@@ -673,6 +674,7 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
             await evening.dispatch("/digest run pm")
 
         self.assertEqual(morning_calls[0]["max_total_stories"], 13)
+        self.assertEqual(morning_calls[0]["source_soft_cap"], 3)
         self.assertEqual(evening_calls[0]["candidate_max_age_hours"], 48)
         fallback_alerts = [
             row for row in ops.sent

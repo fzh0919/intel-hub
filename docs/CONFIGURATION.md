@@ -167,6 +167,7 @@ All keys are optional; defaults are shown. Times are local time in `time_zone`. 
 | `morning_brief_hour` / `_minute` | `7` / `15` | Morning brief. |
 | `morning_window_hours` | `16` | How far back the morning brief looks (4–48). |
 | `morning_max_total_stories` | `16` | Upper limit on stories in one morning brief (4–20). There is no lower limit; quiet days may be short. |
+| `morning_source_soft_cap` | `4` | Soft cap on morning candidates from one source per topic (1–10). |
 | `daily_digest_hour` / `_minute` | `20` / `0` | Evening digest. |
 | `weekly_review_weekday` | `6` | `0` = Monday … `6` = Sunday. |
 | `weekly_review_hour` / `_minute` | `21` / `30` | |
@@ -223,6 +224,7 @@ Every source needs a unique `source_id` and a `source_type`.
 | `enabled` | all | `true` | |
 | `topic_hint` | all | `headlines` | One of the topics. |
 | `digest_eligible` | all | `true` | `false` keeps the source out of morning/evening candidate pools; its items still reach the weekly review and `/ask`. |
+| `lean` | all | unset | `left`, `center` or `right`: your label for the outlet. Shown next to a story's evidence; it never affects which stories are selected. Sources added in the chat have none. |
 | `poll_interval_minutes` | all | `collection_interval_minutes` | 5–10080. |
 | `limit` | all | `15` | Items per fetch (1–50). |
 | `url` | `rss` (required), `youtube`/`reddit` (alternative), `hn` | — | |

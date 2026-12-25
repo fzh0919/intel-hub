@@ -8,6 +8,7 @@ import secrets
 from typing import Any
 
 from src.common.issue_clock import issue_time
+from src.common.leans import lean_of
 from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK
 from src.common.text_norm import scrub_untrusted_tags, wrap_untrusted
 from src.common.time_utils import ms_to_iso_uk
@@ -15,6 +16,7 @@ from src.pipeline.prompts import _READABLE_ZH_STYLE, _system_guard
 
 logger = logging.getLogger(__name__)
 _ENTRY_BUDGET = 30_000
+MORNING_POOL_PER_TOPIC = 20
 
 
 def _safe(value: Any, limit: int = 200) -> str:
@@ -39,6 +41,17 @@ def reader_rules(by_topic: dict[str, list[dict[str, Any]]]) -> str:
     if any(row.get("muted") for row in rows):
         rules += "Entries marked brief_only may only appear as a brief or one-line story. "
     return rules
+
+
+def lean_rule(rows: list[dict[str, Any]]) -> str:
+    """Ask for the left/right difference, but only when both sides are among the sources."""
+    if not {"left", "right"} <= {lean_of(row.get("source_id")) for row in rows}:
+        return ""
+    return (
+        "source_lean is a rough label of the outlet (US scale), not of the article, and no evidence for anything. "
+        "When left and right outlets report the SAME event and really differ in claims or emphasis, add ONE sentence "
+        "that names the outlets and says what each stresses; otherwise do not mention leaning at all. "
+        "Never guess an outlet's view from its label. ")
 
 
 def _pack_item(
@@ -70,6 +83,9 @@ def _pack_item(
         item["brief_only"] = True
     if body_chars:
         item["raw_text"] = _safe(row.get("raw_text"), body_chars)
+        # Only writers get full texts; prompts that select stories never see the label.
+        if lean := lean_of(row.get("source_id")):
+            item["source_lean"] = lean
     quotes = [_safe(quote, 240) for quote in (row.get("quotes") or [])[:4]]
     if quotes:
         item["quotes"] = quotes

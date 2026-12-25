@@ -11,7 +11,7 @@ from src.common.schemas import EveningStoryPlanItem
 from src.common.topics import ACTIVE_TOPICS, TOPIC_FALLBACK, hub_scope, topic_guide, topic_priority, topics_enum
 from src.common.text_norm import wrap_untrusted
 from src.pipeline.briefing_packing import (  # noqa: F401  (re-exported for callers/tests)
-    reader_rules, _pack_entries, _pack_entries_fair, _safe, _uk, build_brief_story_prompts,
+    MORNING_POOL_PER_TOPIC, lean_rule, reader_rules, _pack_entries, _pack_entries_fair, _safe, _uk, build_brief_story_prompts,
 )
 from src.pipeline.prompts import _READABLE_ZH_STYLE, THIN_EVIDENCE_RULE, THIN_EVIDENCE_SCHEMA, _system_guard
 
@@ -111,8 +111,8 @@ def build_morning_plan_prompts(
         {
             "topic": topic,
             "entries": _pack_entries(
-                by_topic.get(topic) or [], limit=12, summary_chars=450,
-                key_claims_limit=3, claim_chars=160, budget=24_000),
+                by_topic.get(topic) or [], limit=MORNING_POOL_PER_TOPIC, summary_chars=450,
+                key_claims_limit=3, claim_chars=160, budget=40_000),
         }
         for topic in ACTIVE_TOPICS if by_topic.get(topic)
     ]
@@ -218,7 +218,7 @@ def build_morning_topic_prompts(
         "must be ONE sentence (<=120 Chinese chars) stating ONLY the new increment overnight; do "
         "not restate background. Major turn (major_turn true): write a full brief, but put the new "
         "increment first and refer to the prior report naturally without repeating old background. "
-        "Give the topic a 2-4 sentence plain overview, then items in assigned story_code order. "
+        f"{lean_rule(entries)}Give the topic a 2-4 sentence plain overview, then items in assigned story_code order. "
         "Per item: headline <= 60 Chinese chars. NO prescriptive advice or action guides "
         "(不写操作指引或建议): no buy/sell calls, no 'should do X', no prediction dressed up as "
         "fact. Attribute one-sided claims as 据 X 称 / 官方表示. Output JSON only.\n\n"
@@ -386,7 +386,7 @@ def build_story_dossier_prompts(
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
         _DOSSIER_USER_RULES
-        + (_MAJOR_TURN_NOTE if prior_story or plan_item.major_turn else "")
+        + (_MAJOR_TURN_NOTE if prior_story or plan_item.major_turn else "") + lean_rule(local_entries)
         + f"{wrapped}"
     )
     return system, user
@@ -441,7 +441,7 @@ def build_story_deep_ask_prompts(
         "Cite archive facts with [#123] using the exact intel_id, and web facts with [W1], [W2], ... using "
         "the exact web_id; also list them in citations / web_citations. Never cite an id that is not in the "
         "provided evidence, never invent URLs, facts, quotes, or numbers. If the evidence is thin or "
-        f"conflicting, say so plainly rather than guessing. {THIN_EVIDENCE_RULE}Keep the distinction "
+        f"conflicting, say so plainly rather than guessing. {THIN_EVIDENCE_RULE}{lean_rule(linked_entries)}Keep the distinction "
         "between confirmed multi-source facts, official claims, and contested interpretations. Make sure "
         "the answer speaks to the user's exact question, not just a generic summary of the story. "
         "Output JSON only.\n\n"

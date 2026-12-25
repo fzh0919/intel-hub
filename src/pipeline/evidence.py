@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import Any
 from urllib.parse import urlsplit
@@ -16,6 +17,7 @@ from pydantic import BaseModel
 
 from src.engine.preferences import followed_label, is_muted
 from src.common.fingerprint import is_reprint
+from src.common.leans import lean_of
 from src.common.numbers import Quantity, find_quantities, is_supported, source_quantities, unsupported
 from src.common.text_norm import first_sentence
 
@@ -33,6 +35,7 @@ _LABELS = {
     "discussion": ("仅社区讨论", "Discussion only"),
     "unreviewed": ("未复核", "Not reviewed"),
 }
+_LEANS = {"left": ("左", "Left"), "center": ("中", "Center"), "right": ("右", "Right")}
 
 
 def follow_note(story: dict[str, Any]) -> str:
@@ -42,10 +45,18 @@ def follow_note(story: dict[str, Any]) -> str:
 
 
 def evidence_labels(story: dict[str, Any]) -> tuple[str, str]:
-    """Return the Chinese and English evidence label of a story; empty for older stories."""
+    """Return the Chinese and English evidence label of a story; empty for older stories.
+
+    With two or more labelled outlets it also says how they lean, e.g. ``左 2 · 右 1``.
+    """
     evidence = (story.get("enrichment_stats") or {}).get("evidence") or {}
     zh, en = _LABELS.get(str(evidence.get("level")), ("", ""))
     count = len(evidence.get("publishers") or [])
+    leans = evidence.get("leans") or {}
+    if sum(leans.values()) > 1:
+        shown = [(names, leans[lean]) for lean, names in _LEANS.items() if leans.get(lean)]
+        zh = " · ".join([zh, *(f"{names[0]} {number}" for names, number in shown)])
+        en = " · ".join([en, *(f"{names[1]} {number}" for names, number in shown)])
     return zh.format(n=count), en.format(n=count)
 
 
@@ -86,6 +97,16 @@ def independent_publishers(
         if publisher and publisher not in publishers and publisher not in _DISCUSSION_HOSTS:
             publishers.append(publisher)
     return publishers
+
+
+def _count_leans(entries: Sequence[dict[str, Any]], publishers: list[str]) -> dict[str, int]:
+    """Count the labelled outlets among the independent publishers, each one once."""
+    by_publisher: dict[str, str] = {}
+    for row in entries:
+        publisher, lean = _publisher(row.get("url")), lean_of(row.get("source_id"))
+        if lean and publisher in publishers:
+            by_publisher.setdefault(publisher, lean)
+    return dict(Counter(by_publisher.values()))
 
 
 def _checked_text(text: str, known: list[Quantity]) -> tuple[str, int]:
@@ -167,7 +188,9 @@ def _review(
     level = "multiple" if len(publishers) > 1 else "single" if publishers else "discussion"
     story["enrichment_stats"] = {
         **(story.get("enrichment_stats") or {}),
-        "evidence": {"level": "unreviewed" if degraded else level, "publishers": publishers[:8], "removed": removed}}
+        "evidence": {
+            "level": "unreviewed" if degraded else level, "publishers": publishers[:8], "removed": removed,
+            "leans": _count_leans(entries, publishers)}}
     if followed := followed_label(entries):
         story["enrichment_stats"]["followed"] = followed
     if is_muted(entries):

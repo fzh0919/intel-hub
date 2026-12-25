@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.common.issue_clock import configure_clock
+from src.common.leans import Lean, configure_leans
 from src.common.time_utils import DEFAULT_TIME_ZONE
 from src.common.topics import DEFAULT_TOPICS, TOPIC_FALLBACK, TopicConfig, check_topics, configure_topics
 from src.version import PROMPT_VERSION, USER_AGENT
@@ -218,6 +219,7 @@ class PipelineConfig(BaseModel):
     evening_max_total_stories: int = Field(default=20, ge=4, le=20)
     evening_candidate_max_age_hours: int = Field(default=72, ge=12, le=168)
     morning_max_total_stories: int = Field(default=16, ge=4, le=20)
+    morning_source_soft_cap: int = Field(default=4, ge=1, le=10)
     evening_source_soft_cap: int = Field(default=4, ge=1, le=10)
     evening_candidate_pool_per_topic: int = Field(default=40, ge=5, le=100)
     evening_concurrency: int = Field(default=3, ge=1, le=6)
@@ -282,6 +284,7 @@ class SourceConfig(BaseModel):
     enabled: bool = True
     digest_eligible: bool = True
     topic_hint: str = TOPIC_FALLBACK
+    lean: Lean | None = None
     url: str | None = None
     channel_id: str | None = None
     subreddit: str | None = None
@@ -342,9 +345,10 @@ class AppConfig(BaseModel):
         return self
 
     def activate(self) -> None:
-        """Apply the settings every layer reads directly: topics, time zone and briefing times."""
+        """Apply the settings every layer reads directly: topics, outlet labels, time zone and briefing times."""
         cfg = self.pipeline
         configure_topics(self.topics)
+        configure_leans({source.source_id: source.lean for source in self.sources if source.lean})
         configure_clock(
             cfg.time_zone,
             morning=(cfg.morning_brief_hour_uk, cfg.morning_brief_minute_uk),

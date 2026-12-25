@@ -19,7 +19,8 @@ from src.pipeline.briefing_html import (
 from src.pipeline.digest_synthesizer import (
     _normalize_run_key, _resume_existing_digest,
 )
-from src.pipeline.candidate_pool import _by_active_topic
+from src.pipeline.briefing_packing import MORNING_POOL_PER_TOPIC
+from src.pipeline.candidate_pool import _by_active_topic, _cap_per_source
 from src.pipeline.drafts import IssueDraft
 from src.storage.db.state_repo import StateRepo
 from src.pipeline.evidence import review_story, supported_text
@@ -220,15 +221,17 @@ async def _empty_morning_result(
 
 async def _fetch_morning_candidates(
     intel_repo: Any, *, window_start_ms: int, digest_min_score: int,
-    exclude_source_ids: tuple[str, ...],
+    exclude_source_ids: tuple[str, ...], source_soft_cap: int | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     fetch_kwargs: dict[str, Any] = {
         "since_ms": window_start_ms, "min_score": digest_min_score,
-        "limit_per_topic": 12, "exclude_claimed": True,
+        # Twice the pool, so other sources can take the places a busy one gives up.
+        "limit_per_topic": MORNING_POOL_PER_TOPIC * 2, "exclude_claimed": True,
     }
     if exclude_source_ids:
         fetch_kwargs["exclude_source_ids"] = exclude_source_ids
-    return _by_active_topic(await intel_repo.fetch_recent_by_topic(**fetch_kwargs))
+    by_topic = _by_active_topic(await intel_repo.fetch_recent_by_topic(**fetch_kwargs))
+    return {topic: _cap_per_source(rows, source_soft_cap, MORNING_POOL_PER_TOPIC) for topic, rows in by_topic.items()}
 
 
 async def _empty_morning_with_meta(
@@ -303,7 +306,7 @@ async def run_morning_brief(
     window_hours: int = 16, tavily_budget: int = 6, max_total_stories: int = 16,
     uk_date: str | None = None, now_ms: int | None = None, concurrency: int = 2,
     on_progress: Callable[[], None] | None = None,
-    exclude_source_ids: tuple[str, ...] = (),
+    exclude_source_ids: tuple[str, ...] = (), source_soft_cap: int | None = None,
     options: HtmlOptions = DEFAULT_HTML_OPTIONS, raw_repo: Any | None = None, phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None,
 ) -> dict[str, Any]:
     """Run the Morning Brief without stamping intel_entries.digest_id."""
@@ -320,7 +323,7 @@ async def run_morning_brief(
     }
     by_topic = await _fetch_morning_candidates(
         intel_repo, window_start_ms=window_start_ms, digest_min_score=digest_min_score,
-        exclude_source_ids=exclude_source_ids)
+        exclude_source_ids=exclude_source_ids, source_soft_cap=source_soft_cap)
     if not any(by_topic.values()):
         stats = _finalize_stats(run_key, {"stats": {}, "planner_fallback": False})
         _log_repetition_stats(stats)

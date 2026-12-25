@@ -12,6 +12,7 @@ pipeline:
   morning_brief_minute: 15
   morning_window_hours: 16
   morning_max_total_stories: 16
+  morning_source_soft_cap: 4
   daily_digest_hour: 20
   daily_digest_minute: 0
   weekly_review_weekday: 6  # Sunday (0=Mon .. 6=Sun)
@@ -76,6 +77,7 @@ pipeline:
 #     - {key: energy, label_zh: "能源", label_en: "Energy", scope: "oil, gas, power and climate policy", max_stories: 2}
 
 # Starter set of mainstream feeds, three per topic. Replace with your own.
+# Optional per source: lean: left | center | right. Shown next to a story's evidence, never used to select.
 sources:
   # --- headlines ---
   - source_id: "rss_bbc_world"
