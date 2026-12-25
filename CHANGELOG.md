@@ -4,6 +4,10 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-25
+
+The first release since 0.5.1. It contains everything listed under 0.6.0 to 0.9.0 below; read the upgrade notes of 0.9.0 first.
+
 ### Fixed
 
 - An evening or morning briefing that was interrupted while running on its fallback plan could, on the retry, print one story's text and links under another story. Parts saved without their plan are now dropped.

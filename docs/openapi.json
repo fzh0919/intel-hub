@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Intel Hub internal API",
-    "version": "0.9.0",
+    "version": "0.9.1",
     "description": "For the private network only. All times are UTC epoch milliseconds."
   },
   "paths": {
