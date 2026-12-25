@@ -49,6 +49,7 @@ class TelegramClient:
         self._secrets = tuple({*secrets, self._token})
         self._poll_timeout = max(1, int(poll_timeout_sec))
         self._sleep_fn = sleep_fn
+        self._username = ""
         self._client = httpx.AsyncClient(
             timeout=float(self._poll_timeout + 15),
             follow_redirects=False,
@@ -151,6 +152,17 @@ class TelegramClient:
         resp = await self._call("answerCallbackQuery", json={"callback_query_id": callback_id})
         if resp is not None and resp.status_code >= 400:
             self._log_rejection("answerCallbackQuery", resp)
+
+    async def get_username(self) -> str:
+        """Return the bot's public name, or an empty string while Telegram cannot be reached."""
+        if not self._username:
+            resp = await self._call("getMe", json={})
+            try:
+                payload = resp.json() if resp is not None and resp.status_code == 200 else {}
+            except ValueError:
+                return ""
+            self._username = str((payload.get("result") or {}).get("username") or "")
+        return self._username
 
     async def set_commands(self, commands: list[tuple[str, str]]) -> None:
         """Publish the command menu shown next to the input field."""

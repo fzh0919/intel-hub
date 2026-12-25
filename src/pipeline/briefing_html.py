@@ -19,18 +19,19 @@ from src.common.topics import TOPIC_LABELS
 from src.pipeline.font_subsetter import build_embedded_font_css
 from src.pipeline.html_blocks import safe_http_url
 from src.pipeline.html_i18n import format_prior_labels
-from src.pipeline.html_renderer import (
-    format_cn_masthead_date,
-    render_evening_html,
-    render_morning_html,
-)
+from src.pipeline.html_options import HtmlOptions
+from src.pipeline.html_renderer import render_evening_html, render_morning_html
+from src.pipeline.html_story import format_cn_masthead_date
 from src.pipeline.telegram_index import render_concise_telegram_chunks
 from src.pipeline.html_translator import translate_evening_stories, translate_morning_sections
 
 logger = logging.getLogger(__name__)
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
-_UI_SUBSET_TEXT = "跟进 重大进展 前情 暂无隔夜新增 早 晚 ↻ 事实 多源印证（家） 单一来源 仅社区讨论 未复核 数字未能核对"
+_UI_SUBSET_TEXT = (
+    "跟进 重大进展 前情 暂无隔夜新增 早 晚 ↻ 事实 多源印证（家） 单一来源 仅社区讨论 未复核 数字未能核对"
+    " 30 秒速览 上一期 上一条 下一条 展开全文 约 分钟 收起 全部展开 全部收起 跳到正文 因为你关注 深挖 复制命令 已复制 ★"
+)
 
 
 def format_prior_label(ref: str) -> str:
@@ -238,27 +239,25 @@ async def render_morning_issue(
     stories: list[dict[str, Any]],
     entries_by_id: dict[int, dict[str, Any]],
     funnel_stats: dict[str, Any] | None,
-    fonts_dir: Path | None,
-    embed_fonts: bool,
+    options: HtmlOptions,
     archive: Any,
     fallback_chunks: list[str],
     degraded_topics: Sequence[str] = (),
-    bilingual_enabled: bool = False,
     llm_client: Any | None = None,
     concurrency: int = 3,
     phase_deadline_mono: float | None = None,
 ) -> tuple[list[str], Path | None]:
     """Render, persist and summarise the morning HTML; fall back on any error."""
     translations: dict[str, dict[str, Any]] = {}
-    if _can_translate(bilingual_enabled, llm_client, archive):
+    if _can_translate(options.bilingual, llm_client, archive):
         translations = await _morning_translations(llm_client, sections, concurrency, phase_deadline_mono)
     try:
         display, body = morning_text_blob(sections, target_date=target_date)
-        font_css = await embedded_font_css(display, body, fonts_dir, embed_fonts)
+        font_css = await embedded_font_css(display, body, options.fonts_dir, options.embed_fonts)
         html_doc = render_morning_html(
             run_key=run_key, target_date=target_date, sections=sections, stories=stories,
             entries_by_id=entries_by_id, funnel_stats=funnel_stats, font_css=font_css,
-            translations_by_code=translations)
+            translations_by_code=translations, bot_username=options.bot_username)
         html_path = archive.write_html(run_key, html_doc)
         chunks = render_concise_telegram_chunks(
             edition="morning", target_date=target_date, stories=stories,
@@ -276,13 +275,11 @@ async def render_evening_issue(
     stories: list[dict[str, Any]],
     entries_by_id: dict[int, dict[str, Any]],
     funnel_stats: dict[str, Any] | None,
-    fonts_dir: Path | None,
-    embed_fonts: bool,
+    options: HtmlOptions,
     archive: Any,
     fallback_chunks: list[str],
     degraded_topics: Sequence[str] = (),
     photos_by_code: dict[str, dict[str, Any]] | None = None,
-    bilingual_enabled: bool = False,
     llm_client: Any | None = None,
     concurrency: int = 3,
     phase_deadline_mono: float | None = None,
@@ -290,17 +287,17 @@ async def render_evening_issue(
     """Render, persist and summarise the evening HTML; fall back on any error."""
     translations: dict[str, dict[str, Any]] = {}
     captions_en: dict[str, str] = {}
-    if _can_translate(bilingual_enabled, llm_client, archive):
+    if _can_translate(options.bilingual, llm_client, archive):
         translations, captions_en = await _evening_translations(
             llm_client, stories, photos_by_code, concurrency, phase_deadline_mono)
     try:
         display, body = evening_text_blob(stories, target_date=target_date)
-        font_css = await embedded_font_css(display, body, fonts_dir, embed_fonts)
+        font_css = await embedded_font_css(display, body, options.fonts_dir, options.embed_fonts)
         html_doc = render_evening_html(
             run_key=run_key, target_date=target_date, stories=stories,
             entries_by_id=entries_by_id, funnel_stats=funnel_stats, font_css=font_css,
             photos_by_code=photos_by_code, translations_by_code=translations,
-            photo_captions_en=captions_en)
+            photo_captions_en=captions_en, bot_username=options.bot_username)
         html_path = archive.write_html(run_key, html_doc)
         chunks = render_concise_telegram_chunks(
             edition="evening", target_date=target_date, stories=stories,

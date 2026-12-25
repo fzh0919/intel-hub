@@ -13,10 +13,11 @@ from bs4 import BeautifulSoup
 
 from src.pipeline import html_translator
 from src.pipeline.briefing_html import render_evening_issue, render_morning_issue
-
 from src.pipeline.html_i18n import format_en_masthead_date, rail_short, section_count_en
+from src.pipeline.html_options import HtmlOptions
 from src.pipeline.html_renderer import render_evening_html, render_morning_html
-from src.pipeline.html_styles import EDITORIAL_CSS, EDITORIAL_JS
+from src.pipeline.html_script import EDITORIAL_JS
+from src.pipeline.html_styles import EDITORIAL_CSS
 
 _ENTRIES = {1: {"id": 1, "importance_score": 9, "url": "https://example.com/a"}}
 _STATS = {"sources": 5, "raw_count": 99, "window_hours": 24}
@@ -119,7 +120,7 @@ class BilingualEveningTests(unittest.TestCase):
                        ("2026 年 12 月 16 日 · 晚报", "16 Dec 2026 · Evening"),
                        ("全球头条", "Global Headlines"), ("1 深度 · 1 简讯", "1 deep · 1 brief"),
                        ("本板块简讯 · 未经联网复核", "Section Briefs · Unverified by Web Search"),
-                       ("简讯", "Brief"), ("· 早报追踪", "· Morning Follow-up"), ("来源：", "Sources: ")):
+                       ("简讯", "Brief"), ("早报追踪", "Morning Follow-up"), ("来源：", "Sources: ")):
             self.assertIn(_pair(zh, en), self.html)
 
     def test_prose_is_rendered_in_both_languages(self) -> None:
@@ -164,7 +165,7 @@ class BilingualEveningTests(unittest.TestCase):
 
     def test_highlights_rail_and_colophon(self) -> None:
         lead = self.html.split('class="brief-lead"', 1)[1].split("</section>", 1)[0]
-        self.assertIn(_pair("今晚主事", "Tonight&#x27;s Leads"), lead)
+        self.assertIn(_pair("30 秒速览", "30-second read"), lead)
         self.assertIn(_pair("中文标题E1", "English headline one"), lead)
         rail = self.html.split('class="rail-nav"', 1)[1].split("</aside>", 1)[0]
         self.assertIn(_pair("中文标题E2", "English brief headline"), rail)
@@ -180,7 +181,7 @@ class BilingualMorningTests(unittest.TestCase):
         self.assertIn('id="btn-lang"', html)
         self.assertIn('data-title-en="Intel Hub Morning Brief · 2026-12-16"', html)
         for zh, en in (("INTEL HUB · 晨报速览", "INTEL HUB · MORNING BRIEF"), ("2 条", "2 stories"),
-                       ("今晨先读", "Top Reads"), ("金融与宏观", "Finance &amp; Macro"), ("早报一", "Morning one")):
+                       ("30 秒速览", "30-second read"), ("金融与宏观", "Finance &amp; Macro"), ("早报一", "Morning one")):
             self.assertIn(_pair(zh, en), html)
         self.assertIn('<div class="lang-en"><div class="prose"><p>Morning body two.</p></div></div>', html)
         self.assertNotIn(_NOTE, html)
@@ -282,8 +283,8 @@ class EnglishViewZeroCjkTests(unittest.IsolatedAsyncioTestCase):
     async def _render(self) -> tuple[str, str]:
         docs: dict[str, str] = {}
         archive = SimpleNamespace(write_html=lambda key, doc: docs.setdefault(key, doc))
-        common = dict(entries_by_id=_ENTRIES, funnel_stats=_STATS, fonts_dir=None, embed_fonts=False,
-                      archive=archive, fallback_chunks=[], bilingual_enabled=True, llm_client=self._LLM())
+        common = dict(entries_by_id=_ENTRIES, funnel_stats=_STATS, options=HtmlOptions(embed_fonts=False, bilingual=True),
+                      archive=archive, fallback_chunks=[], llm_client=self._LLM())
         ok = [("Reuters", "https://www.reuters.com/a")]
         stories = [
             self._deep("E1", "headlines", "正常翻译篇", ok),
@@ -333,8 +334,8 @@ class EnglishViewZeroCjkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(body.select_one("#story-E4 .deck"))
         self.assertEqual(
             article("E5"),
-            "E05 AI & Tech Translation unavailable for this story. Switch to Chinese to read the original, "
-            "or open the source links below. Sources: Reuters /ask E5")
+            "E05 Translation unavailable for this story. Switch to Chinese to read the original, "
+            "or open the source links below. Sources: Reuters /ask E5 ‹ Previous")
         self.assertIsNone(body.select_one("#story-E5 img"))
         self.assertIn("Translation unavailable", self._english_soup(morning).select_one("#story-M2").get_text())
 

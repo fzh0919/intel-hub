@@ -10,7 +10,7 @@ from src.common.topics import ACTIVE_TOPICS, TOPIC_LABELS
 from src.pipeline.evidence import evidence_labels, follow_note
 from src.common.text_norm import first_sentence
 from src.pipeline.html_blocks import _esc
-from src.pipeline.html_renderer import (
+from src.pipeline.html_story import (
     _code_parts, _group, _is_ordinary_follow_up, _ranked_highlights, clean_ai_opener,
 )
 

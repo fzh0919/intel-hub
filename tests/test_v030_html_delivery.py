@@ -246,7 +246,7 @@ class TestDigestCommands(unittest.IsolatedAsyncioTestCase):
         sent = tg.deliver_digest.await_args.kwargs
         self.assertIsNone(sent["html_path"])
         self.assertIn("<b>v0.2.3 全文晨报</b>", sent["chunks"])
-        self.assertFalse(run.await_args.kwargs["html_briefing_enabled"])
+        self.assertFalse(run.await_args.kwargs["options"].enabled)
 
     async def test_digest_am_resends_document_via_bot_handler(self) -> None:
         from src.bot.handlers import BotHandler

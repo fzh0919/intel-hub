@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
+from src.pipeline.html_options import HtmlOptions
 from src.engine import rate_limiter as rl
 from src.pipeline import html_translate_guards as guards
 from src.pipeline import html_translator as ht
@@ -494,8 +495,8 @@ class IssueWiringTests(unittest.IsolatedAsyncioTestCase):
     async def _render(self, enabled: bool, llm: FakeLLM) -> tuple[str, str]:
         docs: list[str] = []
         archive = SimpleNamespace(write_html=lambda _key, doc: docs.append(doc) or "x.html")
-        common = dict(entries_by_id={}, funnel_stats=None, fonts_dir=None, embed_fonts=False,
-                      archive=archive, fallback_chunks=[], bilingual_enabled=enabled, llm_client=llm)
+        common = dict(entries_by_id={}, funnel_stats=None, options=HtmlOptions(embed_fonts=False, bilingual=enabled),
+                      archive=archive, fallback_chunks=[], llm_client=llm)
         sections = [{"topic": "finance", "items": [{"story_code": "M1", "headline": "早", "brief": "文", "entry_ids": []}]}]
         await render_morning_issue(run_key="2026-12-16-am", target_date="2026-12-16",
                                    sections=sections, stories=[], **common)

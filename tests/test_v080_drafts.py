@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from src.pipeline.html_options import HtmlOptions
 from src.common.schemas import (
     BriefStorySummary, EveningSelectionPlan, EveningStoryDossier, EveningStoryPlanItem, MorningItem, MorningPlan,
     MorningPlanItem, MorningSectionSummary,
@@ -50,7 +51,7 @@ class DraftTest(unittest.IsolatedAsyncioTestCase):
         options: dict[str, Any] = {
             "llm_client": llm, "intel_repo": FakeIntelRepo(by_topic), "digest_repo": BrokenOnce(),
             "story_repo": FakeStoryRepo(), "markdown_archive": FakeArchive(Path(self.tmp.name)),
-            "uk_date": "2026-12-07", "now_ms": self.now, "state_repo": self.state, "html_briefing_enabled": False}
+            "uk_date": "2026-12-07", "now_ms": self.now, "state_repo": self.state, "options": HtmlOptions(enabled=False)}
         with self.assertRaises(RuntimeError):
             await run(**options)
         first = [call["stage"] for call in llm.calls]

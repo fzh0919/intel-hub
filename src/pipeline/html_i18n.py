@@ -152,6 +152,9 @@ def zh_only(inner_html: str, tag: str = "span") -> str:
     return f'<{tag} class="lang-zh">{inner_html}</{tag}>' if inner_html else ""
 
 
+_EN_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s")
+
+
 class Loc:
     """Per-issue language context: translations keyed by story code (``E1`` / ``M1``)."""
 
@@ -209,6 +212,15 @@ class Loc:
         zh_html = f'<p class="deck">{_esc(zh)}</p>'
         en = self.visual(ask).get("deck")
         return bi_block(zh_html, f'<p class="deck">{_esc(en)}</p>' if en else "", self.bilingual)
+
+    def first(self, ask: str, key: str, zh: str) -> str:
+        """The opening sentence of a text; English readers get the opening of its translation."""
+        en = _EN_SENTENCE_END_RE.split(str((self.tr.get(ask) or {}).get(key) or "").strip(), maxsplit=1)[0]
+        return bi_span(zh, en) if zh and en else zh_only(_esc(zh)) if self.bilingual else _esc(zh)
+
+    def lead(self, ask: str, key: str, zh: str) -> str:
+        """The part of a story that stays visible while its text is folded."""
+        return f'<p class="story-lead">{self.first(ask, key, zh)}</p>' if zh else ""
 
     def fallback_note(self, ask: str) -> str:
         return _FALLBACK_NOTE if self.failed(ask) else ""

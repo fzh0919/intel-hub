@@ -14,6 +14,7 @@ from src.briefing_preview import PreviewDigestRepo, PreviewStoryRepo
 from src.common.time_utils import ms_to_uk_date, ms_to_uk_dt, now_utc_ms, shift_uk_date, uk_local_ms
 from src.config import EnvSettings, PipelineConfig
 from src.ops_notifier import alert_brief_fallback
+from src.pipeline.html_options import HtmlOptions
 from src.pipeline.digest_synthesizer import run_daily_digest
 from src.pipeline.morning_digest import run_morning_brief
 from src.pipeline.weekly_meta import run_weekly_meta
@@ -168,10 +169,11 @@ class BriefingService:
             "uk_date": uk_date,
             "now_ms": ts_ms,
             "on_progress": self._on_progress,
-            "html_briefing_enabled": cfg.html_briefing_enabled,
-            "html_embed_fonts": cfg.html_embed_fonts,
-            "html_bilingual_enabled": cfg.html_bilingual_enabled,
-            "fonts_dir": self._settings.INTEL_FONTS_DIR,
+            "options": HtmlOptions(
+                enabled=cfg.html_briefing_enabled, embed_fonts=cfg.html_embed_fonts,
+                bilingual=cfg.html_bilingual_enabled, images=cfg.html_evening_images_enabled,
+                max_photos=cfg.html_evening_max_photos, fonts_dir=self._settings.INTEL_FONTS_DIR,
+                bot_username=await self._bot_username()),
             "phase_deadline_mono": deadline,
             "state_repo": self._state_repo,
             **overrides,
@@ -195,9 +197,11 @@ class BriefingService:
             concurrency=cfg.evening_concurrency,
             candidate_pool_per_topic=cfg.evening_candidate_pool_per_topic,
             candidate_max_age_hours=cfg.evening_candidate_max_age_hours,
-            html_evening_images_enabled=cfg.html_evening_images_enabled,
-            html_evening_max_photos=cfg.html_evening_max_photos,
         )
+
+    async def _bot_username(self) -> str:
+        lookup = getattr(self._tg, "get_username", None)
+        return str(await lookup()) if lookup is not None else ""
 
     async def _run_preview(self, edition: Edition, *, ts_ms: int, uk_date: str) -> dict[str, Any]:
         deadline = self._mono_fn() + SYNTHESIS_TIMEOUT_SEC

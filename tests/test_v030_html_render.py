@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from src.pipeline.html_options import HtmlOptions
 from src.common.schemas import EveningStoryDossier
 from src.common.visual_schemas import EveningVisualBlocks
 from src.pipeline.briefing_html import render_evening_issue, render_morning_issue
@@ -164,9 +164,9 @@ class TestRenderedInvariants(unittest.TestCase):
 
     def test_zero_external_resources_and_defaults(self) -> None:
         html = self._html()
-        for forbidden in ('src="http', "<link", "@import", "url(http", "<details", "radar", "cdn."):
+        for forbidden in ('src="http', "<link", "@import", "url(http", "radar", "cdn."):
             self.assertNotIn(forbidden, html)
-        self.assertIn('data-theme="light"', html)
+        self.assertNotIn('data-theme="', html.split("<style>")[0])  # follows the system until the reader picks one
         self.assertIn('data-accent="oxblood"', html)
         self.assertIn('data-font="sm"', html)
         self.assertIn("2026 年 12 月 7 日 · 晚报", html)
@@ -233,8 +233,7 @@ class TestEndToEndSmoke(unittest.IsolatedAsyncioTestCase):
             chunks, morning = await render_morning_issue(
                 run_key="2026-12-08-am", target_date="2026-12-08", sections=sections,
                 stories=[{**item, "topic": "finance"}], entries_by_id=_ENTRIES,
-                funnel_stats=None, fonts_dir=None,
-                embed_fonts=False, archive=archive, fallback_chunks=["<b>fallback</b>"])
+                funnel_stats=None, options=HtmlOptions(embed_fonts=False, bilingual=False), archive=archive, fallback_chunks=["<b>fallback</b>"])
             self.assertTrue(chunks and "<code>[M1]</code>" in chunks[0])
             self.assertIsNotNone(morning)
             assert morning is not None and morning.is_file()
@@ -243,14 +242,14 @@ class TestEndToEndSmoke(unittest.IsolatedAsyncioTestCase):
             chunks, evening = await render_evening_issue(
                 run_key="2026-12-07-pm", target_date="2026-12-07",
                 stories=[_evening_story()], entries_by_id=_ENTRIES, funnel_stats=None,
-                fonts_dir=None, embed_fonts=False, archive=archive, fallback_chunks=["<b>f</b>"])
+                options=HtmlOptions(embed_fonts=False, bilingual=False), archive=archive, fallback_chunks=["<b>f</b>"])
             self.assertTrue(chunks and "<code>[E1]</code>" in chunks[0])
             self.assertIsNotNone(evening)
             assert evening is not None and evening.is_file()
             html = evening.read_text(encoding="utf-8")
             self.assertTrue(html.startswith("<!DOCTYPE html>"))
             self.assertNotIn("src=\"http", html)
-            self.assertTrue(re.search(r'data-theme="light"', html))
+            self.assertIn('<details class="more">', html)
 
     def test_prompt_schema_contract_and_visual_blocks_round_trip(self) -> None:
         from src.common.schemas import EveningStoryDossier, EveningStoryPlanItem

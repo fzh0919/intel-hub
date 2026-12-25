@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from src.common.text_norm import wrap_untrusted
 from src.pipeline.html_i18n import contains_cjk, sanitize_caption_en
-from src.pipeline.html_renderer import _EMPTY_COMMUNITY, _blocks, clean_ai_opener
+from src.pipeline.html_story import _EMPTY_COMMUNITY, _blocks, clean_ai_opener
 from src.pipeline.html_translate_guards import (
     TranslatedBriefBatch, TranslatedEveningDossier, TranslatedMorningBatch, TranslatedVisualBlocks,
     _text, invalid_prose, merge_visual_blocks,

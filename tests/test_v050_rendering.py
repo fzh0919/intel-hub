@@ -209,13 +209,13 @@ class OrderingAndHighlightsTests(unittest.TestCase):
         ]
         html = _markup(_morning(sections=[_morning_section("finance", items)]))
         lead = html.split('class="brief-lead"', 1)[1].split("</section>", 1)[0]
-        self.assertIn("今晨先读", lead)
+        self.assertIn("30 秒速览", lead)
         self.assertIn("普通要闻", lead)
         self.assertNotIn("高优先跟进", lead)
         self.assertNotIn("#story-M1", lead)
 
         only_follow_up = _morning(sections=[_morning_section("finance", [items[0]])])
-        self.assertNotIn("今晨先读", _markup(only_follow_up))
+        self.assertNotIn("30 秒速览", _markup(only_follow_up))
 
 
 class EmptyMorningSectionTests(unittest.TestCase):
@@ -255,7 +255,7 @@ class EmptyMorningSectionTests(unittest.TestCase):
         markup = _markup(html)
         self.assertIn("<!DOCTYPE html>", html)
         self.assertEqual(markup.count("暂无隔夜新增"), 4)
-        self.assertNotIn("今晨先读", markup)
+        self.assertNotIn("30 秒速览", markup)
         self.assertNotIn("lead-list", markup)
         self.assertNotIn('id="story-', markup)
         for topic in ("headlines", "politics", "finance", "tech_ai"):
@@ -266,7 +266,7 @@ class EmptyMorningSectionTests(unittest.TestCase):
 
         no_sections = _morning(sections=[], stories=[])
         self.assertIn("<!DOCTYPE html>", no_sections)
-        self.assertNotIn("今晨先读", _markup(no_sections))
+        self.assertNotIn("30 秒速览", _markup(no_sections))
 
         chunks = render_concise_telegram_chunks(
             edition="morning", target_date="2026-12-19", stories=[])

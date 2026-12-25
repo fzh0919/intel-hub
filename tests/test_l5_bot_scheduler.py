@@ -332,6 +332,8 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
 
         def tg_handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content.decode("utf-8"))
+            if request.url.path.endswith("/getMe"):
+                return httpx.Response(200, json={"ok": True, "result": {"username": "intel_test_bot"}})
             sent_texts.append(body["text"])
             return httpx.Response(200, json={"ok": True, "result": {"message_id": len(sent_texts)}})
 
@@ -482,6 +484,8 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
 
         def tg_handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content.decode("utf-8"))
+            if request.url.path.endswith("/getMe"):
+                return httpx.Response(200, json={"ok": True, "result": {"username": "intel_test_bot"}})
             sent_messages.append(body["text"])
             return httpx.Response(200, json={"ok": True, "result": {"message_id": len(sent_messages)}})
 

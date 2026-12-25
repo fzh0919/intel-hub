@@ -6,7 +6,6 @@ import asyncio
 import html
 import logging
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from src.common.issue_clock import issue_time
@@ -26,6 +25,7 @@ from src.pipeline.drafts import IssueDraft
 from src.storage.db.state_repo import StateRepo
 from src.pipeline.evening_briefs import _safe_progress, _truncate_sentence
 from src.pipeline.evidence import review_story, supported_text
+from src.pipeline.html_options import DEFAULT_HTML_OPTIONS, HtmlOptions
 from src.pipeline.llm_client import LLMClient, SchemaValidationError, TransientLLMError
 from src.pipeline.morning_render import _render_chunks, _render_markdown, _story_rows
 from src.pipeline.morning_plan import build_morning_plan
@@ -275,10 +275,8 @@ async def _finalize_morning(
     *, run_key: str, target_date: str, sections: list[dict[str, Any]],
     entries_by_id: dict[int, dict[str, Any]], window_start_ms: int, ref_ms: int,
     story_repo: Any, digest_repo: Any, markdown_archive: Any, degraded_topics: list[str],
-    window_hours: int = 16, html_briefing_enabled: bool = True, html_embed_fonts: bool = True,
-    fonts_dir: Path | None = None, raw_repo: Any | None = None,
-    llm_client: LLMClient | None = None, concurrency: int = 2,
-    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None,
+    options: HtmlOptions, window_hours: int = 16, raw_repo: Any | None = None,
+    llm_client: LLMClient | None = None, concurrency: int = 2, phase_deadline_mono: float | None = None,
 ) -> dict[str, Any]:
     _assign_codes(sections)
     stories = _story_rows(sections, entries_by_id)
@@ -286,15 +284,14 @@ async def _finalize_morning(
     full_md = _render_markdown(run_key, sections, entries_by_id)
     archive_path = markdown_archive.write_daily(run_key, full_md)
     chunks, html_path = full_chunks, None
-    if html_briefing_enabled:
+    if options.enabled:
         funnel = await build_funnel_stats(
             raw_repo, window_hours=window_hours, selected_count=len(stories), since_ms=window_start_ms)
         chunks, html_path = await render_morning_issue(
             run_key=run_key, target_date=target_date, sections=sections, stories=stories,
-            entries_by_id=entries_by_id, funnel_stats=funnel, fonts_dir=fonts_dir,
-            embed_fonts=html_embed_fonts, archive=markdown_archive,
+            entries_by_id=entries_by_id, funnel_stats=funnel, options=options, archive=markdown_archive,
             fallback_chunks=full_chunks, degraded_topics=degraded_topics,
-            bilingual_enabled=html_bilingual_enabled, llm_client=llm_client,
+            llm_client=llm_client,
             concurrency=concurrency, phase_deadline_mono=phase_deadline_mono)
     if stories:
         await story_repo.replace_run_stories(run_key, target_date, "morning", stories)
@@ -415,9 +412,7 @@ async def run_morning_brief(
     uk_date: str | None = None, now_ms: int | None = None, concurrency: int = 2,
     on_progress: Callable[[], None] | None = None,
     exclude_source_ids: tuple[str, ...] = (),
-    html_briefing_enabled: bool = True, html_embed_fonts: bool = True,
-    fonts_dir: Path | None = None, raw_repo: Any | None = None,
-    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None,
+    options: HtmlOptions = DEFAULT_HTML_OPTIONS, raw_repo: Any | None = None, phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None,
 ) -> dict[str, Any]:
     """Run the Morning Brief without stamping intel_entries.digest_id."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
@@ -466,9 +461,7 @@ async def run_morning_brief(
         run_key=run_key, target_date=target_date, sections=sections, entries_by_id=entries_by_id,
         window_start_ms=window_start_ms, ref_ms=ref_ms, story_repo=story_repo,
         digest_repo=digest_repo, markdown_archive=markdown_archive, degraded_topics=degraded_topics,
-        window_hours=window_hours, html_briefing_enabled=html_briefing_enabled,
-        html_embed_fonts=html_embed_fonts, fonts_dir=fonts_dir, raw_repo=raw_repo,
-        llm_client=llm_client, concurrency=concurrency,
-        html_bilingual_enabled=html_bilingual_enabled, phase_deadline_mono=phase_deadline_mono)
+        window_hours=window_hours, options=options, raw_repo=raw_repo,
+        llm_client=llm_client, concurrency=concurrency, phase_deadline_mono=phase_deadline_mono)
     await draft.clear()
     return _attach_plan_meta(result, planner_fallback, stats)

@@ -27,6 +27,7 @@ from src.pipeline.digest_synthesizer import format_html_link, safe_http_url, spl
 logger = logging.getLogger(__name__)
 
 _URL_PREFIX_RE = re.compile(r"^https?://\S+", re.IGNORECASE)
+_START_LINK_RE = re.compile(r"^((\d{4}-\d{2}-\d{2})-(?:am|pm))(?:_([EM]\d{1,2}))?$")
 _DIGEST_USAGE = (
     "用法：<code>/digest [am|pm|topic]</code>、<code>/digest text [am|pm]</code> "
     "或 <code>/digest run [am|pm]</code>"
@@ -128,7 +129,7 @@ class BotCommands:
             return _run
 
         return {
-            "/start": _text(self._help_text),
+            "/start": _plan(self._cmd_start),
             "/help": _text(self._help_text),
             "/add": _plan(self._cmd_add),
             "/ask": self._cmd_ask,
@@ -180,6 +181,17 @@ class BotCommands:
         if handler is None:
             return CommandPlan([f"未知指令 <code>{html.escape(command, quote=True)}</code>，发送 /help 查看用法。"])
         return await handler(arg, context or RequestContext())
+
+    async def _cmd_start(self, arg: str) -> CommandPlan:
+        """Open what a link in the HTML edition points to, or say hello."""
+        link = _START_LINK_RE.match(arg)
+        if link is None:
+            return CommandPlan([await self._help_text("")])
+        run_key, day, code = link.groups()
+        if code:
+            return await self._browser.story(f"{day} {code}")
+        digest = await self._digest_repo.get_digest(run_key)
+        return await self._saved_digest_plan(digest, topic_filter=None) if digest else CommandPlan(["那一期没有找到。"])
 
     async def _help_text(self, _arg: str) -> str:
         return (

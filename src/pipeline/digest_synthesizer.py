@@ -29,6 +29,7 @@ from src.pipeline.evening_render import (
     is_ordinary_follow_up,
 )
 from src.pipeline.evidence import review_story
+from src.pipeline.html_options import DEFAULT_HTML_OPTIONS, HtmlOptions
 from src.pipeline.llm_client import LLMClient
 from src.pipeline.photo_curator import curate_evening_photos
 from src.pipeline.story_enricher import enrich_evening_stories
@@ -192,36 +193,31 @@ async def _finalize_evening(
     *, run_key: str, target_date: str, ref_ms: int, stories: list[dict[str, Any]],
     resolved_entries: dict[int, dict[str, Any]], story_repo: Any | None,
     digest_repo: Any, markdown_archive: Any, enrichment_stats: dict[str, Any],
-    html_briefing_enabled: bool = True, html_embed_fonts: bool = True,
-    html_evening_images_enabled: bool = False, html_evening_max_photos: int = 6,
-    llm_client: LLMClient | None = None, concurrency: int = 3,
+    options: HtmlOptions, llm_client: LLMClient | None = None, concurrency: int = 3,
     enriched_by_code: dict[str, dict[str, list[dict[str, Any]]]] | None = None,
-    fonts_dir: Path | None = None, raw_repo: Any | None = None,
-    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None) -> dict[str, Any]:
+    raw_repo: Any | None = None, phase_deadline_mono: float | None = None) -> dict[str, Any]:
     full_md = _render_markdown(run_key, stories)
     archive_path = markdown_archive.write_daily(run_key, full_md)
     full_chunks = [chunk for position, topic in enumerate(ACTIVE_TOPICS, start=1)
                    for chunk in _topic_chunks(topic, position, target_date, [s for s in stories if s["topic"] == topic])]
     chunks, html_path = full_chunks, None
-    if html_briefing_enabled:
+    if options.enabled:
         funnel = await build_funnel_stats(
             raw_repo, window_hours=24, selected_count=len(stories), since_ms=ref_ms - 24 * 3_600_000)
         photos_by_code: dict[str, dict[str, Any]] = {}
         if (
-            html_evening_images_enabled and html_evening_max_photos > 0 and llm_client is not None
+            options.images and options.max_photos > 0 and llm_client is not None
             and callable(getattr(markdown_archive, "write_html", None))
         ):
             deep_only = [s for s in stories if str(s.get("tier") or "deep") != "brief"]
             photos_by_code = await curate_evening_photos(
                 llm_client=llm_client, stories=deep_only, entries_by_id=resolved_entries,
                 enriched_by_code=enriched_by_code or {}, target_date=target_date,
-                max_photos=html_evening_max_photos, concurrency=concurrency)
+                max_photos=options.max_photos, concurrency=concurrency)
         chunks, html_path = await render_evening_issue(
             run_key=run_key, target_date=target_date, stories=stories,
-            entries_by_id=resolved_entries, funnel_stats=funnel, fonts_dir=fonts_dir,
-            embed_fonts=html_embed_fonts, archive=markdown_archive, fallback_chunks=full_chunks,
-            photos_by_code=photos_by_code, bilingual_enabled=html_bilingual_enabled,
-            llm_client=llm_client, concurrency=concurrency, phase_deadline_mono=phase_deadline_mono)
+            entries_by_id=resolved_entries, funnel_stats=funnel, options=options, archive=markdown_archive, fallback_chunks=full_chunks,
+            photos_by_code=photos_by_code, llm_client=llm_client, concurrency=concurrency, phase_deadline_mono=phase_deadline_mono)
     if story_repo is not None:
         await story_repo.replace_run_stories(run_key, target_date, "evening", stories)
     cited_ids = list(dict.fromkeys(int(i) for story in stories for i in story["entry_ids"]))
@@ -454,12 +450,10 @@ async def run_daily_digest(
     min_per_topic: int = 0, max_per_topic: int = 3, max_total_stories: int = 12,
     concurrency: int = 3, on_progress: Callable[[], None] | None = None,
     candidate_pool_per_topic: int = 40, exclude_source_ids: tuple[str, ...] = (),
-    html_briefing_enabled: bool = True, html_embed_fonts: bool = True,
-    html_evening_images_enabled: bool = False, html_evening_max_photos: int = 6,
-    fonts_dir: Path | None = None, raw_repo: Any | None = None, deep_max_per_topic: int | None = None,
+    options: HtmlOptions = DEFAULT_HTML_OPTIONS, raw_repo: Any | None = None, deep_max_per_topic: int | None = None,
     brief_max_per_topic: int | None = None, deep_max_total: int | None = None, exclude_entry_ids: Any = (),
     source_soft_cap: int | None = None, candidate_max_age_hours: int = 72,
-    html_bilingual_enabled: bool = True, phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None,
+    phase_deadline_mono: float | None = None, state_repo: StateRepo | None = None,
 ) -> dict[str, Any]:
     """Run the Evening Deep Digest with crash-safe 2-phase commit."""
     ref_ms = now_ms if now_ms is not None else now_utc_ms()
@@ -516,9 +510,8 @@ async def run_daily_digest(
     result = await _finalize_evening(
         run_key=run_key, target_date=target_date, ref_ms=ref_ms, stories=stories, resolved_entries=resolved_entries,
         story_repo=story_repo, digest_repo=digest_repo, markdown_archive=markdown_archive, enrichment_stats=enrichment_stats,
-        html_briefing_enabled=html_briefing_enabled, html_embed_fonts=html_embed_fonts,
-        html_evening_images_enabled=html_evening_images_enabled, html_evening_max_photos=html_evening_max_photos,
-        llm_client=llm_client, concurrency=concurrency, enriched_by_code=enriched_by_code, fonts_dir=fonts_dir, raw_repo=raw_repo, html_bilingual_enabled=html_bilingual_enabled, phase_deadline_mono=phase_deadline_mono)
+        options=options, llm_client=llm_client, concurrency=concurrency, enriched_by_code=enriched_by_code,
+        raw_repo=raw_repo, phase_deadline_mono=phase_deadline_mono)
     await draft.clear()
     result["repetition_stats"] = repetition_stats
     return result
