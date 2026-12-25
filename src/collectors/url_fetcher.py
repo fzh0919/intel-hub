@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 from src.common.schemas import TOPIC_FALLBACK, CollectedItem, SourceType, TopicType
 from src.common.text_norm import is_antibot_or_too_short, truncate_head_mid_tail
 from src.common.time_utils import now_utc_ms, parse_datetime_to_ms
-from src.collectors.base import MAX_COLLECTED_CHARS, FetchError
+from src.collectors.base import MAX_COLLECTED_CHARS, FetchError, settle_published_ms
 from src.collectors.http_safe import (
     ALLOWED_MIMES,
     ALLOWED_PORTS,
@@ -31,6 +31,7 @@ from src.collectors.http_safe import (
     safe_get_with_redirects,
     validate_public_url,
 )
+from src.collectors.text_decoding import decode_body
 
 logger = logging.getLogger(__name__)
 
@@ -146,8 +147,8 @@ class UrlFetcher:
     ) -> CollectedItem:
         """Fetch URL safely, strip HTML boilerplate, and emit a CollectedItem."""
         ts_ms = now_ms if now_ms is not None else now_utc_ms()
-        final_url, _, mime, body, _ = await safe_get_with_redirects(self._client, raw_url)
-        decoded = body.decode("utf-8", errors="replace")
+        final_url, _, mime, body, headers = await safe_get_with_redirects(self._client, raw_url)
+        decoded = decode_body(body, headers.get("content-type"))
 
         if mime == "text/plain":
             title: str | None = None
@@ -155,10 +156,10 @@ class UrlFetcher:
             pub_ms, pub_est = ts_ms, True
         else:
             async with self._parse_sem:
-                title, clean_text, extracted_pub_ms, pub_est = await asyncio.to_thread(
+                title, clean_text, extracted_pub_ms, _ = await asyncio.to_thread(
                     extract_html_metadata, decoded
                 )
-            pub_ms = extracted_pub_ms if extracted_pub_ms is not None else ts_ms
+            pub_ms, pub_est = settle_published_ms(extracted_pub_ms, ts_ms)
 
         if len(clean_text.strip()) < 50 or is_antibot_or_too_short(clean_text, min_chars=50):
             raise FetchError(f"Fetched text too short or anti-bot stub at {final_url}")

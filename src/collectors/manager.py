@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Any, Protocol
-
-import httpx
+from urllib.parse import urlsplit
 
 from src.common.schemas import TOPIC_FALLBACK, CollectedItem, SourceHealthRecord, TopicType
 from src.common.time_utils import now_utc_ms
@@ -15,9 +18,9 @@ from src.collectors.base import (
     CIRCUIT_BREAKER_THRESHOLD,
     BaseCollector,
     FetchError,
-    SSRFError,
     compute_cooldown_ms,
 )
+from src.collectors.feed_cache import FeedCache, ValidatorStore
 from src.collectors.github_rising import GitHubRisingCollector
 from src.collectors.reddit_hn import RedditHnCollector
 from src.collectors.rss import RssCollector
@@ -27,8 +30,31 @@ from src.version import USER_AGENT
 
 logger = logging.getLogger(__name__)
 
+_MAX_PARALLEL_SOURCES = 6
+_SOURCE_TIMEOUT_SEC = 120.0
+
 IngestCallback = Callable[[CollectedItem], Awaitable[tuple[str, int, str | None]]]
 NotifyCallback = Callable[[str, str, str], Awaitable[None]]
+
+
+@dataclass(slots=True)
+class _Tally:
+    """What happened to the items of one source."""
+
+    created: int = 0
+    duplicate: int = 0
+    rejected: int = 0
+
+    @property
+    def stored(self) -> int:
+        return self.created + self.duplicate
+
+
+def _host_key(source: SourceConfig) -> str:
+    """Sources with the same key are fetched one after another."""
+    if source.source_type == "rss" and source.url:
+        return (urlsplit(source.url).hostname or source.url).lower()
+    return source.source_type
 
 
 class RawHealthRepoProtocol(Protocol):
@@ -72,6 +98,8 @@ class CollectorManager:
         github_token: str = "",
         default_poll_interval_minutes: int | None = None,
         max_sources_per_sweep: int = 0,
+        source_timeout_sec: float = _SOURCE_TIMEOUT_SEC,
+        validator_store: ValidatorStore | None = None,
         url_fetcher: UrlFetcher | None = None,
         rss_collector: RssCollector | None = None,
         youtube_collector: YouTubeCollector | None = None,
@@ -84,14 +112,17 @@ class CollectorManager:
         self._notify_fn = notify_fn
         self._default_poll_interval_minutes = default_poll_interval_minutes
         self._max_sources_per_sweep = max(0, int(max_sources_per_sweep))
-        self._sweep_cursor = 0
+        self._source_timeout_sec = source_timeout_sec
+        feed_cache = FeedCache(validator_store)
 
         self.url_fetcher = url_fetcher or UrlFetcher()
         self.rss = rss_collector or RssCollector(
             url_fetcher=self.url_fetcher,
             exists_fn=self._url_hash_exists,
+            feed_cache=feed_cache,
         )
-        self.youtube = youtube_collector or YouTubeCollector(exists_fn=self._url_hash_exists)
+        self.youtube = youtube_collector or YouTubeCollector(
+            exists_fn=self._url_hash_exists, feed_cache=feed_cache)
         self.reddit_hn = reddit_hn_collector or RedditHnCollector(
             exists_fn=self._url_hash_exists,
             reddit_user_agent=reddit_user_agent,
@@ -158,73 +189,104 @@ class CollectorManager:
         collector = self._collectors.get(source.source_type)
         if collector is None:
             raise FetchError(f"No collector registered for {source.source_type}", permanent=True)
+        return await self._collect_due_source(source, collector, health, ts_ms)
 
-        try:
-            items = await collector.collect(source, now_ms=ts_ms)
-            created = 0
-            duplicate = 0
-            for item in items:
-                status, _, _ = await self._ingest_fn(item)
+    async def _drain(self, collector: BaseCollector, source: SourceConfig, ts_ms: int, tally: _Tally) -> None:
+        """Store items as they arrive; one bad item never costs the others."""
+        async with aclosing(collector.iter_items(source, now_ms=ts_ms)) as items:
+            async for item in items:
+                try:
+                    status, _, _ = await self._ingest_fn(item)
+                except Exception as exc:
+                    tally.rejected += 1
+                    logger.warning("Could not store an item from %s: %s", source.source_id, exc)
+                    continue
                 if status == "created":
-                    created += 1
+                    tally.created += 1
                 else:
-                    duplicate += 1
-            await self._raw_repo.record_source_attempt(
-                source.source_id,
-                source.source_type,
-                ts_ms,
-                True,
-                items_added=created,
-            )
-            return {"source_id": source.source_id, "status": "ok", "created": created, "duplicate": duplicate}
-        except (FetchError, SSRFError, httpx.HTTPError, Exception) as exc:
-            logger.warning("Collection failed for %s (%s): %s", source.source_id, source.source_type, exc)
-            next_failures = (health.consecutive_failures if health else 0) + 1
+                    tally.duplicate += 1
+        if tally.rejected == 0:
+            await collector.commit(source)
+
+    async def _collect_due_source(
+        self, source: SourceConfig, collector: BaseCollector, health: SourceHealthRecord | None, ts_ms: int
+    ) -> dict[str, Any]:
+        tally = _Tally()
+        error: Exception | None = None
+        retry_after: int | None = None
+        try:
+            async with asyncio.timeout(self._source_timeout_sec):
+                await self._drain(collector, source, ts_ms, tally)
+        except TimeoutError:
+            if tally.stored == 0:
+                error = FetchError(f"No item within {self._source_timeout_sec:.0f}s")
+            else:
+                logger.info("%s ran out of time after %d item(s); the rest follows next sweep",
+                            source.source_id, tally.stored)
+        except Exception as exc:
+            error = exc
             retry_after = exc.retry_after_sec if isinstance(exc, FetchError) else None
-            cooldown_until = compute_cooldown_ms(next_failures, ts_ms, retry_after_sec=retry_after)
+        if error is None and tally.rejected and tally.stored == 0:
+            error = FetchError(f"None of {tally.rejected} item(s) could be stored")
+
+        result = {"source_id": source.source_id, "created": tally.created, "duplicate": tally.duplicate}
+        if error is None:
             await self._raw_repo.record_source_attempt(
-                source.source_id,
-                source.source_type,
-                ts_ms,
-                False,
-                error_msg=str(exc)[:500],
-                cooldown_until_ms=cooldown_until,
-            )
-            await self._notify_failure(source.source_id, next_failures, str(exc))
-            return {"source_id": source.source_id, "status": "failed", "created": 0, "duplicate": 0}
+                source.source_id, source.source_type, ts_ms, True, items_added=tally.created)
+            return {**result, "status": "ok"}
+
+        logger.warning("Collection failed for %s (%s): %s", source.source_id, source.source_type, error)
+        failures = (health.consecutive_failures if health else 0) + 1
+        await self._raw_repo.record_source_attempt(
+            source.source_id,
+            source.source_type,
+            ts_ms,
+            False,
+            items_added=tally.created,
+            error_msg=str(error)[:500] or type(error).__name__,
+            cooldown_until_ms=compute_cooldown_ms(failures, ts_ms, retry_after_sec=retry_after),
+        )
+        await self._notify_failure(source.source_id, failures, str(error))
+        return {**result, "status": "failed"}
+
+    async def _due_sources(self, ts_ms: int, totals: dict[str, int]) -> list[SourceConfig]:
+        """Return due sources, longest untouched first, and count the ones left out."""
+        due: list[tuple[int, SourceConfig]] = []
+        for source in self._sources:
+            if not source.enabled:
+                continue
+            health = await self._raw_repo.get_health(source.source_id)
+            if health and health.cooldown_until_ms and ts_ms < health.cooldown_until_ms:
+                totals["cooldown"] += 1
+                totals["sources_checked"] += 1
+            elif self._is_interval_skipped(source, health, ts_ms, True):
+                totals["skipped"] += 1
+            else:
+                due.append(((health.last_attempt_at_ms if health else None) or 0, source))
+        due.sort(key=lambda pair: pair[0])
+        selected = [source for _, source in due]
+        return selected[: self._max_sources_per_sweep] if self._max_sources_per_sweep else selected
 
     async def collect_all(self, *, now_ms: int | None = None) -> dict[str, int]:
-        """Run one staggered collection sweep across enabled due sources."""
+        """Collect every due source: several hosts at a time, but one request chain per host."""
         ts_ms = now_ms if now_ms is not None else now_utc_ms()
         totals = {"sources_checked": 0, "created": 0, "duplicate": 0, "failed": 0, "cooldown": 0, "skipped": 0}
-        enabled = [s for s in self._sources if s.enabled]
-        if not enabled:
-            return totals
+        slots = asyncio.Semaphore(_MAX_PARALLEL_SOURCES)
+        host_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
-        start = self._sweep_cursor % len(enabled)
-        ordered = enabled[start:] + enabled[:start]
-        attempted = 0
-        inspected = 0
-        for source in ordered:
-            if self._max_sources_per_sweep > 0 and attempted >= self._max_sources_per_sweep:
-                break
-            inspected += 1
-            res = await self.collect_source(source, now_ms=ts_ms)
-            status = res["status"]
-            if status == "skipped":
-                totals["skipped"] += 1
-                continue
+        async def _one(source: SourceConfig) -> None:
+            async with host_locks[_host_key(source)], slots:
+                res = await self.collect_source(source, now_ms=ts_ms)
             totals["sources_checked"] += 1
             totals["created"] += int(res["created"])
             totals["duplicate"] += int(res["duplicate"])
-            if status == "failed":
+            if res["status"] == "failed":
                 totals["failed"] += 1
-                attempted += 1
-            elif status == "cooldown":
-                totals["cooldown"] += 1
-            else:
-                attempted += 1
-        self._sweep_cursor = (start + inspected) % len(enabled)
+
+        due = await self._due_sources(ts_ms, totals)
+        async with asyncio.TaskGroup() as group:
+            for source in due:
+                group.create_task(_one(source), name=f"intel-hub-collect-{source.source_id}")
         return totals
 
     async def fetch_and_ingest_url(

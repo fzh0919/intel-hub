@@ -375,15 +375,16 @@ class RawRepo:
                     INSERT INTO source_health (
                         source_id, source_type, last_attempt_at_ms, last_success_at_ms,
                         consecutive_failures, cooldown_until_ms, last_error, items_ingested_total
-                    ) VALUES (?, ?, ?, NULL, 1, ?, ?, 0)
+                    ) VALUES (?, ?, ?, NULL, 1, ?, ?, ?)
                     ON CONFLICT(source_id) DO UPDATE SET
                         source_type = excluded.source_type,
                         last_attempt_at_ms = excluded.last_attempt_at_ms,
                         consecutive_failures = source_health.consecutive_failures + 1,
                         cooldown_until_ms = excluded.cooldown_until_ms,
-                        last_error = excluded.last_error
+                        last_error = excluded.last_error,
+                        items_ingested_total = source_health.items_ingested_total + excluded.items_ingested_total
                     """,
-                    (source_id, source_type, attempt_ms, cooldown_until_ms, clipped_err),
+                    (source_id, source_type, attempt_ms, cooldown_until_ms, clipped_err, items_added),
                 )
             row = conn.execute("SELECT * FROM source_health WHERE source_id = ?", (source_id,)).fetchone()
             assert row is not None

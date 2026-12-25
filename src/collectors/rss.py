@@ -3,21 +3,28 @@
 from __future__ import annotations
 
 import asyncio
-import calendar
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import feedparser
 import httpx
 
-from src.common.schemas import TOPIC_FALLBACK, VALID_TOPICS, CollectedItem, TopicType
+from src.common.schemas import CollectedItem
 from src.common.text_norm import truncate_head_mid_tail
-from src.common.time_utils import now_utc_ms, parse_datetime_to_ms
 from src.common.url_norm import hash_canonical_url
 from src.config import SourceConfig
 from src.version import USER_AGENT
-from src.collectors.base import BaseCollector, FetchError, MAX_COLLECTED_CHARS, SSRFError
+from src.collectors.base import (
+    MAX_COLLECTED_CHARS,
+    BaseCollector,
+    FetchError,
+    SSRFError,
+    entry_published_ms,
+    topic_or_default,
+)
+from src.collectors.feed_cache import FeedCache
+from src.collectors.text_decoding import charset_from_content_type
 from src.collectors.url_fetcher import (
     UrlFetcher,
     build_safe_http_client,
@@ -30,25 +37,6 @@ _RSS_DEFAULT_HEADERS: dict[str, str] = {
     "User-Agent": USER_AGENT,
     "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
 }
-
-
-def _topic_or_default(topic: str) -> TopicType:
-    return topic if topic in VALID_TOPICS else TOPIC_FALLBACK  # type: ignore[return-value]
-
-
-def _entry_published_ms(entry: Any, fallback_ms: int) -> tuple[int, bool]:
-    for key in ("published_parsed", "updated_parsed"):
-        struct_val = entry.get(key)
-        if struct_val is not None:
-            try:
-                return int(calendar.timegm(struct_val) * 1000), False
-            except (TypeError, ValueError, OverflowError) as exc:
-                logger.debug("Invalid feed struct_time %s: %s", key, exc)
-    for key in ("published", "updated"):
-        parsed = parse_datetime_to_ms(entry.get(key))
-        if parsed is not None:
-            return parsed, False
-    return fallback_ms, True
 
 
 def _extract_entry_html(entry: Any) -> str:
@@ -64,6 +52,22 @@ def _extract_entry_html(entry: Any) -> str:
     return ""
 
 
+async def fetch_feed_entries(
+    client: httpx.AsyncClient, feeds: FeedCache, source: SourceConfig, url: str
+) -> list[Any]:
+    """Fetch and parse a feed; an unchanged feed yields no entries."""
+    conditional = await feeds.request_headers(source.source_id, url)
+    _, status, _, body, headers = await safe_get_with_redirects(client, url, headers=conditional or None)
+    if status == 304:
+        return []
+    feeds.stage(source.source_id, url, headers)
+    content_type = headers.get("content-type")
+    # feedparser assumes ASCII for text/xml without a charset, so only pass on an explicit one.
+    declared = {"content-type": content_type} if charset_from_content_type(content_type) else {}
+    parsed = await asyncio.to_thread(feedparser.parse, body, response_headers=declared)
+    return list(parsed.get("entries") or [])[: source.limit]
+
+
 class RssCollector(BaseCollector):
     """Pure-text RSS/Atom/Newsletter collector using ETag/If-Modified-Since."""
 
@@ -72,12 +76,13 @@ class RssCollector(BaseCollector):
         client: httpx.AsyncClient | None = None,
         url_fetcher: UrlFetcher | None = None,
         exists_fn: Callable[[str], Awaitable[bool]] | None = None,
+        feed_cache: FeedCache | None = None,
     ) -> None:
         self._owns_client = client is None
         self._client = client or build_safe_http_client(headers=_RSS_DEFAULT_HEADERS)
         self._url_fetcher = url_fetcher
         self._exists_fn = exists_fn
-        self._etag_cache: dict[str, tuple[str | None, str | None]] = {}
+        self._feeds = feed_cache or FeedCache()
 
     async def _maybe_fetch_full(
         self,
@@ -93,7 +98,7 @@ class RssCollector(BaseCollector):
                 link,
                 source_id=source.source_id,
                 source_type="rss",
-                topic_hint=_topic_or_default(source.topic_hint),
+                topic_hint=topic_or_default(source.topic_hint),
                 now_ms=now_ms,
             )
             return full_item.raw_text if len(full_item.raw_text) > len(summary_text) else summary_text
@@ -117,7 +122,7 @@ class RssCollector(BaseCollector):
             if url_hash and await self._exists_fn(url_hash):
                 return None
 
-        pub_ms, pub_est = _entry_published_ms(entry, ts_ms)
+        pub_ms, pub_est = entry_published_ms(entry, ts_ms)
         summary_text = html_to_clean_text(_extract_entry_html(entry))
         body_text = await self._maybe_fetch_full(source, link or "", summary_text, ts_ms)
         cleaned = truncate_head_mid_tail(body_text, MAX_COLLECTED_CHARS)
@@ -133,47 +138,27 @@ class RssCollector(BaseCollector):
             url=link[:2048] if link else None,
             title=title[:300],
             author=author,
-            topic_hint=_topic_or_default(source.topic_hint),
+            topic_hint=topic_or_default(source.topic_hint),
             published_at_ms=pub_ms,
             published_at_estimated=pub_est,
             raw_text=cleaned,
         )
 
-    async def collect(
-        self,
-        source: SourceConfig,
-        *,
-        now_ms: int | None = None,
-    ) -> list[CollectedItem]:
+    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncIterator[CollectedItem]:
         if not source.url:
             raise FetchError(f"RSS source '{source.source_id}' missing url", permanent=True)
-
-        ts_ms = now_ms if now_ms is not None else now_utc_ms()
-        req_headers: dict[str, str] = {}
-        cached_etag, cached_lm = self._etag_cache.get(source.source_id, (None, None))
-        if cached_etag:
-            req_headers["If-None-Match"] = cached_etag
-        if cached_lm:
-            req_headers["If-Modified-Since"] = cached_lm
-
-        _, status, _, body, resp_headers = await safe_get_with_redirects(
-            self._client, source.url, headers=req_headers or None
-        )
-        new_etag = resp_headers.get("etag") or cached_etag
-        new_lm = resp_headers.get("last-modified") or cached_lm
-        if new_etag or new_lm:
-            self._etag_cache[source.source_id] = (new_etag, new_lm)
-        if status == 304:
-            return []
-
-        parsed = await asyncio.to_thread(feedparser.parse, body)
-        entries = list(parsed.get("entries") or [])[: source.limit]
-        items: list[CollectedItem] = []
+        entries = await fetch_feed_entries(self._client, self._feeds, source, source.url)
         for entry in entries:
-            item = await self._build_entry_item(source, entry, ts_ms)
+            try:
+                item = await self._build_entry_item(source, entry, now_ms)
+            except ValueError as exc:
+                logger.warning("Skipping malformed entry in %s: %s", source.source_id, exc)
+                continue
             if item is not None:
-                items.append(item)
-        return items
+                yield item
+
+    async def commit(self, source: SourceConfig) -> None:
+        await self._feeds.commit(source.source_id)
 
     async def close(self) -> None:
         if self._owns_client:

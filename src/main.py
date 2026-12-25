@@ -140,6 +140,7 @@ class IntelHubApp:
             github_token=settings.GITHUB_TOKEN,
             default_poll_interval_minutes=app_config.pipeline.collection_interval_minutes,
             max_sources_per_sweep=app_config.pipeline.max_sources_per_sweep,
+            validator_store=self.state_repo,
         )
         self.llm_client = LLMClient(
             settings,

@@ -484,6 +484,7 @@ class TestRssYouTubeRedditHn(unittest.IsolatedAsyncioTestCase):
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=False)
         src = SourceConfig(source_id="yt_etag", source_type="youtube", channel_id="UC1234567890")
+        feed_key = ("yt_etag", "https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890")
         now_ms = 1_796_558_400_000
         yt = YouTubeCollector(
             client=client,
@@ -492,10 +493,10 @@ class TestRssYouTubeRedditHn(unittest.IsolatedAsyncioTestCase):
             max_videos_per_tick=1,
         )
         try:
-            yt._etag_cache[src.source_id] = ('"v1"', None)
+            yt._feeds._known[feed_key] = ('"v1"', None)
             items = await yt.collect(src, now_ms=now_ms)
             self.assertEqual(len(items), 1)
-            self.assertNotIn(src.source_id, yt._etag_cache)
+            self.assertEqual(yt._feeds._known[feed_key], (None, None))
 
             state["payload"] = fresh_feed
             yt_defer = YouTubeCollector(
@@ -503,9 +504,9 @@ class TestRssYouTubeRedditHn(unittest.IsolatedAsyncioTestCase):
                 transcript_api_factory=DeferApi,
                 jitter_range=(0.0, 0.0),
             )
-            yt_defer._etag_cache[src.source_id] = ('"v1"', None)
+            yt_defer._feeds._known[feed_key] = ('"v1"', None)
             self.assertEqual(await yt_defer.collect(src, now_ms=now_ms), [])
-            self.assertNotIn(src.source_id, yt_defer._etag_cache)
+            self.assertEqual(yt_defer._feeds._known[feed_key], (None, None))
             self.assertNotIn("vidC0000003", yt_defer._permanent_skip_ids)
         finally:
             await client.aclose()

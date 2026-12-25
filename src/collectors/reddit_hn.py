@@ -6,18 +6,17 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
-from src.common.schemas import TOPIC_FALLBACK, VALID_TOPICS, CollectedItem, TopicType
-from src.common.time_utils import now_utc_ms
+from src.common.schemas import CollectedItem
 from src.common.url_norm import hash_canonical_url
 from src.config import SourceConfig
 from src.version import USER_AGENT
-from src.collectors.base import BaseCollector, CollectorRateLimitError, FetchError
+from src.collectors.base import BaseCollector, CollectorRateLimitError, FetchError, topic_or_default
 from src.collectors.url_fetcher import build_safe_http_client, html_to_clean_text, safe_get_with_redirects
 
 logger = logging.getLogger(__name__)
@@ -29,10 +28,6 @@ MAX_REPLIES_PER_TOP = 2
 MAX_SINGLE_COMMENT_CHARS = 1_800
 _IGNORED_AUTHORS = frozenset({"automoderator", "[deleted]"})
 _IGNORED_BODIES = frozenset({"[deleted]", "[removed]"})
-
-
-def _topic_or_default(topic: str) -> TopicType:
-    return topic if topic in VALID_TOPICS else TOPIC_FALLBACK  # type: ignore[return-value]
 
 
 @dataclass(slots=True)
@@ -274,7 +269,7 @@ class RedditHnCollector(BaseCollector):
             logger.warning("Reddit comment fetch failed for %s: %s", post_id, exc)
         return [], False
 
-    async def _collect_reddit(self, source: SourceConfig, ts_ms: int) -> list[CollectedItem]:
+    async def _collect_reddit(self, source: SourceConfig, ts_ms: int) -> AsyncIterator[CollectedItem]:
         if not source.subreddit:
             raise FetchError(f"Reddit source '{source.source_id}' missing subreddit", permanent=True)
         base_url, headers = await self._reddit_request_context()
@@ -282,7 +277,6 @@ class RedditHnCollector(BaseCollector):
         payload = await self._get_json(listing_url, headers=headers)
         children = ((payload.get("data") or {}).get("children")) or []
 
-        items: list[CollectedItem] = []
         throttled = False
         for idx, child in enumerate(children[: source.limit]):
             post = child.get("data") or {}
@@ -317,21 +311,18 @@ class RedditHnCollector(BaseCollector):
                 op_text=op_text,
                 comments=comments,
             )
-            items.append(
-                CollectedItem(
-                    source_type="reddit",
-                    source_id=source.source_id,
-                    external_id=post_id,
-                    url=discussion_url,
-                    title=title,
-                    author=str(post.get("author") or "").strip()[:120] or None,
-                    topic_hint=_topic_or_default(source.topic_hint),
-                    published_at_ms=created_ms,
-                    published_at_estimated=False,
-                    raw_text=raw_text,
-                )
+            yield CollectedItem(
+                source_type="reddit",
+                source_id=source.source_id,
+                external_id=post_id,
+                url=discussion_url,
+                title=title,
+                author=str(post.get("author") or "").strip()[:120] or None,
+                topic_hint=topic_or_default(source.topic_hint),
+                published_at_ms=created_ms,
+                published_at_estimated=False,
+                raw_text=raw_text,
             )
-        return items
 
     async def _fetch_hn_details(
         self,
@@ -356,12 +347,11 @@ class RedditHnCollector(BaseCollector):
             logger.warning("HN item fetch failed for %s: %s", obj_id, exc)
             return op_text, [], False
 
-    async def _collect_hn(self, source: SourceConfig, ts_ms: int) -> list[CollectedItem]:
+    async def _collect_hn(self, source: SourceConfig, ts_ms: int) -> AsyncIterator[CollectedItem]:
         feed_url = source.url or f"https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage={source.limit}"
         payload = await self._get_json(feed_url)
         hits = list(payload.get("hits") or [])[: source.limit]
 
-        items: list[CollectedItem] = []
         throttled = False
         for idx, hit in enumerate(hits):
             obj_id = str(hit.get("objectID") or "").strip()
@@ -395,34 +385,28 @@ class RedditHnCollector(BaseCollector):
                 op_text=op_text,
                 comments=comments,
             )
-            items.append(
-                CollectedItem(
-                    source_type="hn",
-                    source_id=source.source_id,
-                    external_id=obj_id,
-                    url=discussion_url,
-                    title=title,
-                    author=str(hit.get("author") or "").strip()[:120] or None,
-                    topic_hint=_topic_or_default(source.topic_hint),
-                    published_at_ms=created_ms,
-                    published_at_estimated=False,
-                    raw_text=raw_text,
-                )
+            yield CollectedItem(
+                source_type="hn",
+                source_id=source.source_id,
+                external_id=obj_id,
+                url=discussion_url,
+                title=title,
+                author=str(hit.get("author") or "").strip()[:120] or None,
+                topic_hint=topic_or_default(source.topic_hint),
+                published_at_ms=created_ms,
+                published_at_estimated=False,
+                raw_text=raw_text,
             )
-        return items
 
-    async def collect(
-        self,
-        source: SourceConfig,
-        *,
-        now_ms: int | None = None,
-    ) -> list[CollectedItem]:
-        ts_ms = now_ms if now_ms is not None else now_utc_ms()
+    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncIterator[CollectedItem]:
         if source.source_type == "reddit":
-            return await self._collect_reddit(source, ts_ms)
-        if source.source_type == "hn":
-            return await self._collect_hn(source, ts_ms)
-        raise FetchError(f"Unsupported source_type '{source.source_type}' for RedditHnCollector", permanent=True)
+            items = self._collect_reddit(source, now_ms)
+        elif source.source_type == "hn":
+            items = self._collect_hn(source, now_ms)
+        else:
+            raise FetchError(f"Unsupported source_type '{source.source_type}' for RedditHnCollector", permanent=True)
+        async for item in items:
+            yield item
 
     async def close(self) -> None:
         if self._owns_client:
