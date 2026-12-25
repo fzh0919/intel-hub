@@ -6,6 +6,7 @@ import html
 import json
 import logging
 import re
+from collections import Counter
 from typing import Any
 
 from src.common.schemas import WeeklyMetaResult
@@ -17,6 +18,7 @@ from src.pipeline.llm_client import LLMClient
 logger = logging.getLogger(__name__)
 
 _PARAGRAPH_LIMIT = 2500
+_MAX_STORIES = 60
 
 def _esc(value: Any) -> str:
     return html.escape(str(value or "").strip(), quote=True)
@@ -143,6 +145,18 @@ def _stories_from_digests(daily_digests: list[dict[str, Any]]) -> list[dict[str,
         })
     return stories
 
+def _sample_across_days(stories: list[dict[str, Any]], limit: int = _MAX_STORIES) -> list[dict[str, Any]]:
+    """Return stories in chronological order, giving every day of the week an equal share."""
+    ordered = sorted(stories, key=lambda row: (
+        str(row.get("uk_date") or ""), int(row.get("created_at_ms") or 0), int(row.get("id") or 0)))
+    seen_per_day: Counter[str] = Counter()
+    ranked: list[tuple[int, int]] = []
+    for position, row in enumerate(ordered):
+        day = str(row.get("uk_date") or "")
+        ranked.append((seen_per_day[day], position))
+        seen_per_day[day] += 1
+    return [ordered[position] for position in sorted(position for _, position in sorted(ranked)[:limit])]
+
 async def _load_weekly_stories(
     story_repo: Any | None, digest_repo: Any, *, since_ms: int, since_uk_date: str
 ) -> list[dict[str, Any]]:
@@ -198,6 +212,7 @@ async def run_weekly_meta(
             markdown_archive=markdown_archive,
         )
 
+    stories = _sample_across_days(stories)
     sys_p, usr_p = build_weekly_trajectory_prompts(
         week_key=target_week, stories=stories, top_entries=entries, now_ms=ref_ms
     )

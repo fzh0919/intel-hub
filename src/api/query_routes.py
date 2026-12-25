@@ -14,6 +14,10 @@ from src.common.schemas import VALID_TOPICS
 from src.engine.query_service import QueryService
 
 logger = logging.getLogger(__name__)
+_DIGEST_FIELDS = (
+    "status", "window_start_ms", "window_end_ms", "item_count", "digest_markdown",
+    "created_at_ms", "telegram_sent_at_ms",
+)
 
 _VALID_ENTITY_TYPES = frozenset({"TICKER", "COMPANY", "MACRO", "TECH", "TOPIC"})
 _UK_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:-(?:am|pm))?$")
@@ -140,6 +144,18 @@ def _make_timeline_handler(query_service: QueryService):
     return handle_entity_timeline
 
 
+def _public_digest(digest: dict[str, Any]) -> dict[str, Any]:
+    """Expose the documented fields only: no file paths and no delivery bookkeeping."""
+    issue_key = str(digest["uk_date"])
+    issue_date, edition = issue_key[:10], issue_key[11:]
+    return {
+        "uk_date": issue_key,
+        "issue_date": issue_date,
+        "edition": edition or None,
+        **{name: digest.get(name) for name in _DIGEST_FIELDS},
+    }
+
+
 def _make_digest_handler(query_service: QueryService):
     async def handle_latest_digest(request: web.Request) -> web.Response:
         uk_date = (request.query.get("uk_date") or "").strip() or None
@@ -148,7 +164,7 @@ def _make_digest_handler(query_service: QueryService):
         digest = await query_service.get_latest_digest(uk_date=uk_date)
         if digest is None:
             raise ApiError(404, "NOT_FOUND", "Digest not found")
-        return web.json_response(digest)
+        return web.json_response(_public_digest(digest))
 
     return handle_latest_digest
 

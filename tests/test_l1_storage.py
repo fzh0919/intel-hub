@@ -106,7 +106,7 @@ class TestL1Storage(unittest.IsolatedAsyncioTestCase):
         )
 
         pending = await self.raw_repo.fetch_pending_for_triage()
-        self.assertEqual([r["id"] for r in pending], [id1, id2])
+        self.assertEqual([r["id"] for r in pending], [id2, id1])  # newest first
 
         await self.raw_repo.mark_triaged(
             id1, keep=True, score=8, topic="finance", reason="Strong signal", triaged_at_ms=base_ms + 2000

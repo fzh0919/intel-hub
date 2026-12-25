@@ -207,7 +207,7 @@ class RawRepo:
             return int(cur.lastrowid), False, None
 
     async def fetch_pending_for_triage(self, limit: int = 20) -> list[dict]:
-        """Return oldest PENDING raw items with retained text for Stage 1 triage."""
+        """Return PENDING items for triage: links sent by hand first, then the newest news."""
         async with self.db.read_conn() as conn:
             rows = conn.execute(
                 """
@@ -216,12 +216,23 @@ class RawRepo:
                        raw_text, char_count, retry_count
                 FROM raw_items
                 WHERE status = 'PENDING' AND raw_text IS NOT NULL
-                ORDER BY ingested_at_ms ASC
+                ORDER BY source_id = 'telegram_adhoc' DESC, published_at_ms DESC, id DESC
                 LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    async def expire_stale_pending(self, before_ms: int) -> int:
+        """Drop news that waited too long to matter, so that a backlog cannot grow without end."""
+        async with self.db.write_tx() as conn:
+            return conn.execute(
+                """
+                UPDATE raw_items SET status = 'REJECTED', triage_reason = 'expired in backlog'
+                WHERE status = 'PENDING' AND ingested_at_ms < ? AND source_id != 'telegram_adhoc'
+                """,
+                (before_ms,),
+            ).rowcount
 
     async def fetch_triaged_for_extract(self, limit: int = 10) -> list[dict]:
         """Return highest-scoring TRIAGED raw items for Stage 2 extraction."""
@@ -234,7 +245,7 @@ class RawRepo:
                        ingested_at_ms, raw_text, char_count, retry_count
                 FROM raw_items
                 WHERE status = 'TRIAGED' AND raw_text IS NOT NULL
-                ORDER BY COALESCE(triage_score, 0) DESC, ingested_at_ms ASC
+                ORDER BY source_id = 'telegram_adhoc' DESC, COALESCE(triage_score, 0) DESC, published_at_ms DESC, id DESC
                 LIMIT ?
                 """,
                 (limit,),

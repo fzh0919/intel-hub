@@ -19,6 +19,9 @@ from src.version import PROMPT_VERSION
 
 logger = logging.getLogger(__name__)
 
+_BACKLOG_MAX_AGE_MS = 72 * 3_600_000
+_EXPIRY_INTERVAL_MS = 3_600_000
+
 
 def is_peak_utc(now_ms: int, peak_windows: Sequence[PeakWindowConfig]) -> bool:
     """Return True if now_ms falls inside any configured UTC peak window."""
@@ -75,6 +78,7 @@ class BackgroundWorker:
         self._secrets = secrets
         self._on_ops_alert = on_ops_alert
         self._on_alive = on_alive or (lambda: None)
+        self._last_expiry_ms = 0
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
@@ -152,9 +156,20 @@ class BackgroundWorker:
                 await self._handle_schema_failure(raw_id, exc)
         return processed, False
 
+    async def _expire_backlog(self) -> None:
+        now_ms = self._now_ms_fn()
+        if now_ms - self._last_expiry_ms < _EXPIRY_INTERVAL_MS:
+            return
+        self._last_expiry_ms = now_ms
+        expired = await self._raw_repo.expire_stale_pending(now_ms - _BACKLOG_MAX_AGE_MS)
+        if expired:
+            logger.warning("Dropped %d item(s) that waited more than 72h for triage", expired)
+
     async def _process_triage_batch(self, limit: int = 10) -> tuple[int, bool]:
         processed = 0
         pending_rows = await self._raw_repo.fetch_pending_for_triage(limit=limit)
+        if len(pending_rows) >= limit:
+            await self._expire_backlog()
         for row in pending_rows:
             self._on_alive()
             if self._stop_event.is_set():

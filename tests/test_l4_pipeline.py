@@ -796,7 +796,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(alerts), 1)
         await c_bad.close()
 
-    async def test_session_header_toggle_and_400_fast_fail(self) -> None:
+    async def test_session_header_toggle_and_401_fast_fail(self) -> None:
         seen_headers: list[str | None] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -821,22 +821,22 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((seen_headers[0] or "").startswith("intel-hub-triage-"))
         self.assertIsNone(seen_headers[1])
 
-        # 401/400 fast-fails without 3x retries and sets 300s cooldown
+        # 401 fast-fails without 3x retries and sets 300s cooldown
         hits = {"n": 0}
 
         def bad_handler(_: httpx.Request) -> httpx.Response:
             hits["n"] += 1
-            return httpx.Response(400, text='{"error":"bad_request"}')
+            return httpx.Response(401, text='{"error":"bad_key"}')
 
-        lim_400 = RateLimiter(repo, max_rpm=60, sleep_fn=_noop_sleep)
-        c_400 = LLMClient(_make_settings(), lim_400, repo, transport=httpx.MockTransport(bad_handler), sleep_fn=_noop_sleep)
+        lim_401 = RateLimiter(repo, max_rpm=60, sleep_fn=_noop_sleep)
+        c_401 = LLMClient(_make_settings(), lim_401, repo, transport=httpx.MockTransport(bad_handler), sleep_fn=_noop_sleep)
         try:
             with self.assertRaises(UpstreamThrottleError):
-                await c_400.complete_json(stage="triage", system_prompt="sys", user_prompt="usr", schema_cls=TriageResult)
+                await c_401.complete_json(stage="triage", system_prompt="sys", user_prompt="usr", schema_cls=TriageResult)
             self.assertEqual(hits["n"], 1)
-            self.assertGreater(lim_400.cooldown_remaining_sec(), 250.0)
+            self.assertGreater(lim_401.cooldown_remaining_sec(), 250.0)
         finally:
-            await c_400.close()
+            await c_401.close()
 
     async def test_long_qa_answer_preserves_citations_and_paginates(self) -> None:
         from src.bot.telegram_client import TelegramClient
