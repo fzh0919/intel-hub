@@ -54,6 +54,7 @@ def _hydrate_entry(row: sqlite3.Row, entities: list[dict[str, Any]]) -> dict[str
         "model_name": row["model_name"],
         "prompt_version": row["prompt_version"],
         "digest_id": row["digest_id"],
+        "reprint_of": row["reprint_of"],
         "source_type": row["source_type"],
         "source_id": row["source_id"],
         "author": row["author"],

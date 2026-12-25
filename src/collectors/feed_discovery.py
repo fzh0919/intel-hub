@@ -46,7 +46,7 @@ def _from_address(url: str) -> SourceConfig | None:
 
 def _rss(url: str) -> SourceConfig:
     parts = urlsplit(url)
-    if (parts.hostname or "").endswith("youtube.com"):
+    if (parts.hostname or "") in ("youtube.com", "www.youtube.com", "m.youtube.com"):
         channel = parse_qs(parts.query).get("channel_id")
         if channel:
             return _youtube(channel[0])

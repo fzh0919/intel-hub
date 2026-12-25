@@ -13,6 +13,7 @@ from src.common.schemas import ACTIVE_TOPICS, MorningSectionSummary
 from src.common.story_match import previous_issue_key
 from src.common.time_utils import now_utc_ms
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError
+from src.engine.event_pool import with_related
 from src.pipeline.briefing_prompts import build_morning_topic_prompts
 from src.pipeline.briefing_html import (
     build_funnel_stats, format_follow_up_line, format_prior_label, render_morning_issue,
@@ -499,7 +500,20 @@ async def _prepare_plan(
     outcome = await build_morning_plan(
         llm_client=llm_client, run_key=run_key, target_date=target_date,
         by_topic=by_topic, memory=memory, max_total_stories=max_total_stories, now_ms=ref_ms)
+    await _add_related_entries(intel_repo, outcome, entries_by_id)
     return entries_by_id, outcome
+
+
+async def _add_related_entries(
+    intel_repo: Any, outcome: dict[str, Any], entries_by_id: dict[int, dict[str, Any]]
+) -> None:
+    """Give each planned story the other reports of its event."""
+    stories = [story for rows in (outcome.get("by_topic") or {}).values() for story in rows]
+    for story in stories:
+        story["entry_ids"] = with_related(story["entry_ids"], entries_by_id)
+    missing = [entry_id for story in stories for entry_id in story["entry_ids"] if entry_id not in entries_by_id]
+    if missing:
+        entries_by_id.update({int(row["id"]): row for row in await intel_repo.get_entries_with_raw(missing)})
 
 
 async def run_morning_brief(

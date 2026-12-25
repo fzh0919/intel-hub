@@ -10,6 +10,7 @@ from typing import Any
 
 from src.common.schemas import ACTIVE_TOPICS, EveningSelectionPlan, EveningStoryDossier, EveningStoryPlanItem
 from src.common.time_utils import ms_to_uk_date, now_utc_ms
+from src.engine.event_pool import with_related
 from src.pipeline.briefing_html import (
     TOPIC_LABELS, build_funnel_stats, format_html_link, render_evening_issue,
     safe_http_url, split_telegram_html, strip_html_tags,
@@ -315,6 +316,8 @@ async def _select_plan(
         deep_max_total=deep_max_total if deep_max_total is not None else max_total,
         max_total=max_total, exclude_ids=merged_exclude)
     selected, merged_headlines = dedupe_in_run(normalized, entries_by_id, run_key=run_key)
+    selected = [
+        item.model_copy(update={"entry_ids": with_related(item.entry_ids, entries_by_id)}) for item in selected]
     return selected, _repetition_stats(run_key, selected, len(stale_dropped), len(merged_headlines))
 
 def _build_stories(

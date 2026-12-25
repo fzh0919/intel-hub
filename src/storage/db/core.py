@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 _READER_THREADS = 2
+_CITED_TEXT_DAYS = 90
+_FINGERPRINT_DAYS = 7
 
 _PRAGMA_CACHE_KB = -65536  # 64 MiB per connection
 _WAL_TRUNCATE_THRESHOLD_BYTES = 16 * 1024 * 1024
@@ -151,10 +153,17 @@ class IntelDatabase:
         return query(conn)
 
     async def maintenance(self, retention_days: int = 7, *, now_ms: int | None = None) -> dict[str, int]:
-        """Batch-prune raw_text older than retention_days (0 disables pruning), run vacuum & checkpoint."""
+        """Clear texts older than retention_days (0 keeps them all), then compact the database.
+
+        Texts behind a briefing item are kept longer, so that it can still be asked about.
+        """
         pruned_rows = 0
+        ts_ms = now_ms if now_ms is not None else now_utc_ms()
+        async with self.write_tx() as conn:
+            conn.execute("DELETE FROM text_fingerprints WHERE created_at_ms < ?", (ts_ms - _FINGERPRINT_DAYS * 86_400_000,))
         if retention_days > 0:
-            cutoff_ms = (now_ms if now_ms is not None else now_utc_ms()) - retention_days * 86_400_000
+            cutoff_ms = ts_ms - retention_days * 86_400_000
+            cited_cutoff_ms = ts_ms - max(retention_days, _CITED_TEXT_DAYS) * 86_400_000
             while True:
                 async with self.write_tx() as conn:
                     cur = conn.execute(
@@ -166,10 +175,13 @@ class IntelDatabase:
                             WHERE raw_text IS NOT NULL
                               AND ingested_at_ms < ?
                               AND status IN ('EXTRACTED', 'REJECTED', 'FAILED')
+                              AND (ingested_at_ms < ? OR NOT EXISTS (
+                                  SELECT 1 FROM intel_entries e
+                                  WHERE e.raw_item_id = raw_items.id AND e.digest_id IS NOT NULL))
                             LIMIT ?
                         )
                         """,
-                        (cutoff_ms, _PRUNE_BATCH_SIZE),
+                        (cutoff_ms, cited_cutoff_ms, _PRUNE_BATCH_SIZE),
                     )
                     batch = cur.rowcount
                 pruned_rows += batch

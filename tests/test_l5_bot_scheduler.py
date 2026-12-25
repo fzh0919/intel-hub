@@ -108,6 +108,9 @@ class FakeQueryService:
     def __init__(self, digest_repo: Any) -> None:
         self._digest_repo = digest_repo
 
+    async def merge_stats(self, since_ms: int) -> dict[str, int]:
+        return {"entries": 4, "events": 3, "reprints": 1}
+
     async def get_latest_digest(self, uk_date: str | None = None) -> dict[str, Any] | None:
         return await self._digest_repo.get_digest(uk_date)
 
@@ -465,6 +468,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertTrue(any("LLM 配额状态" in text for text in recent))
                 self.assertTrue(any("PENDING=2" in text for text in recent))
+                self.assertTrue(any("4 条报道归为 3 件事" in text for text in recent))
                 self.assertTrue(any(d.get("status") == "SENT" for d in repos.digests.values()))
                 self.assertTrue(
                     any("金融与宏观" in text or "finance" in text for text in sent_texts[-2:])

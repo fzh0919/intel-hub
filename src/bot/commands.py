@@ -117,6 +117,7 @@ class BotCommands:
             "/story": _plan(self._browser.story),
             "/find": _plan(self._browser.find),
             "/entry": _plan(self._browser.entry),
+            "/split": _plan(self._browser.split),
             "/weekly": _plan(lambda _arg: self._browser.weekly()),
             "/digest": _plan(self._cmd_digest),
             "/entity": _plan(self._cmd_entity),
@@ -384,6 +385,13 @@ class BotCommands:
             f"• 队列：PENDING={counts.get('PENDING', 0)} · TRIAGED={counts.get('TRIAGED', 0)} · "
             f"EXTRACTED={counts.get('EXTRACTED', 0)} · REJECTED={counts.get('REJECTED', 0)} · "
             f"FAILED={counts.get('FAILED', 0)}\n"
+            f"{await self._merge_line()}"
             f"• SQLite 体积：<code>{db_mb:.2f} MiB</code>\n"
             f"• 最新日报：<code>{html.escape(last_digest, quote=True)}</code>"
         )
+
+    async def _merge_line(self) -> str:
+        stats = await self._query_service.merge_stats(now_utc_ms() - 3 * 86_400_000)
+        if not stats.get("entries"):
+            return ""
+        return f"• 近 3 天 {stats['entries']} 条报道归为 {stats['events']} 件事，其中转载 {stats['reprints']} 条\n"

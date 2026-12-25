@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import secrets
+from collections.abc import Sequence
 from typing import Any
 
 from src.common.date_window import find_date_window
 from src.common.schemas import ACTIVE_TOPICS, MapChunkResult
-from src.common.text_norm import scrub_untrusted_tags, wrap_untrusted
+from src.common.text_norm import sample_triage_text, scrub_untrusted_tags, wrap_untrusted
 from src.common.time_utils import ms_to_iso_uk, ms_to_iso_utc, now_utc_ms
 
 
@@ -76,6 +77,30 @@ def _system_guard(
     )
 
 
+def _triage_item(
+    title: str, author: str | None, topic_hint: str, sampled_text: str,
+    published_at_ms: int | None, published_at_estimated: bool,
+) -> str:
+    pub_line = ""
+    if published_at_ms is not None:
+        est_flag = " (estimated_date)" if published_at_estimated else ""
+        pub_line = f"published_uk: {ms_to_iso_uk(published_at_ms)}{est_flag}\n"
+    return (
+        f"title: {scrub_untrusted_tags(title)}\n"
+        f"author: {scrub_untrusted_tags(author or 'unknown')}\n"
+        f"topic_hint: {topic_hint}\n"
+        f"{pub_line}\n"
+        f"{sampled_text}"
+    )
+
+
+_TRIAGE_TASK = (
+    "Score signal-to-noise value for a personal headlines / US-UK-EU-China politics / "
+    "finance / AI-internet intelligence hub. "
+    "Drop clickbait, spam, shallow fluff (keep=false, score<=5). "
+)
+
+
 def build_triage_prompts(
     *,
     title: str,
@@ -89,30 +114,43 @@ def build_triage_prompts(
 ) -> tuple[str, str]:
     """Build Stage 1 triage system and user prompts."""
     nonce = secrets.token_hex(6)
-    pub_line = ""
-    if published_at_ms is not None:
-        est_flag = " (estimated_date)" if published_at_estimated else ""
-        pub_line = f"published_uk: {ms_to_iso_uk(published_at_ms)}{est_flag}\n"
-    safe_meta = (
-        f"title: {scrub_untrusted_tags(title)}\n"
-        f"author: {scrub_untrusted_tags(author or 'unknown')}\n"
-        f"topic_hint: {topic_hint}\n"
-        f"{pub_line}\n"
-        f"{sampled_text}"
-    )
-    wrapped, _ = wrap_untrusted(safe_meta, nonce=nonce)
-    topics_str = "|".join(valid_topics)
+    wrapped, _ = wrap_untrusted(
+        _triage_item(title, author, topic_hint, sampled_text, published_at_ms, published_at_estimated), nonce=nonce)
     schema = (
         '{"keep": bool, "importance_score": int(1-10), '
-        f'"topic": "{topics_str}", "reason": str(<=300 chars)}}'
+        f'"topic": "{"|".join(valid_topics)}", "reason": str(<=300 chars)}}'
+    )
+    system = _system_guard(nonce, schema, now_ms=now_ms)
+    return system, f"{_TRIAGE_TASK}{_SCORING_RUBRIC}\nAnalyze:\n{wrapped}"
+
+
+def build_triage_batch_prompts(
+    rows: Sequence[dict[str, Any]], *, default_topic: str, now_ms: int | None = None
+) -> tuple[str, str]:
+    """Build one triage request for several unrelated items."""
+    nonce = secrets.token_hex(6)
+    items = [
+        {
+            "item": number,
+            "content": _triage_item(
+                str(row.get("title") or "Untitled"), row.get("author"), str(row.get("topic_hint") or default_topic),
+                scrub_untrusted_tags(sample_triage_text(str(row.get("raw_text") or ""), max_chars=4000)),
+                int(row["published_at_ms"]) if row.get("published_at_ms") is not None else None,
+                bool(row.get("published_at_estimated", False))),
+        }
+        for number, row in enumerate(rows, start=1)
+    ]
+    wrapped, _ = wrap_untrusted(json.dumps(items, ensure_ascii=False), nonce=nonce)
+    schema = (
+        '{"items": [{"item": int, "keep": bool, "importance_score": int(1-10), '
+        f'"topic": "{"|".join(ACTIVE_TOPICS)}", "reason": str(<=200 chars)}}]}}'
     )
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
-        "Score signal-to-noise value for a personal headlines / US-UK-EU-China politics / "
-        "finance / AI-internet intelligence hub. "
-        "Drop clickbait, spam, shallow fluff (keep=false, score<=5). "
-        f"{_SCORING_RUBRIC}\n"
-        f"Analyze:\n{wrapped}"
+        f"{_TRIAGE_TASK}{_SCORING_RUBRIC}\n"
+        f"Below are {len(rows)} unrelated items. Judge each one strictly on its own, by the same absolute scale as if "
+        "it were the only one; do not rank them against each other. Return exactly one result per item number.\n"
+        f"{wrapped}"
     )
     return system, user
 

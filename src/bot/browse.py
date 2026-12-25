@@ -186,6 +186,17 @@ class Browser:
             _esc(entry.get("summary_zh"), 1500),
             claims,
         ]
-        return CommandPlan(
-            split_telegram_html(blocks, header=f"<i>{html.escape(meta)}</i>"),
-            buttons=[[Button("展开分析", f"/ask #{entry['id']}")]])
+        row = [Button("展开分析", f"/ask #{entry['id']}")]
+        reports = [other for other in await self._query.list_reports(entry["id"]) if other["id"] != entry["id"]]
+        if reports:
+            listed = "\n".join(
+                f"• {format_html_link(str(other['title_zh'])[:80], other['url'])} "
+                f"<i>{_esc(other['source_id'], 40)}{'，转载' if other['reprint_of'] else ''}</i>" for other in reports[:6])
+            blocks.append(f"<b>同一事件的其他报道（{len(reports)}）</b>\n{listed}")
+            row.append(Button("这条不是同一件事", f"/split {entry['id']}"))
+        return CommandPlan(split_telegram_html(blocks, header=f"<i>{html.escape(meta)}</i>"), buttons=[row])
+
+    async def split(self, arg: str) -> CommandPlan:
+        """Undo a wrong merge."""
+        done = arg.strip().isdigit() and await self._query.split_report(int(arg))
+        return CommandPlan(["已分开，它现在是单独的一件事。" if done else "这条没有和别的报道合并在一起。"])

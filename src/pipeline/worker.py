@@ -9,11 +9,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from src.common.time_utils import now_utc_ms
+from src.common.schemas import IntelExtractionResult, NormalizedEntity, TriageResult
 from src.config import PeakWindowConfig
+from src.engine.event_linker import EventLinker
 from src.engine.rate_limiter import QuotaExceededError, RateLimitCooldownError, RateLimiter
 from src.pipeline.extractor import run_extraction
 from src.pipeline.llm_client import LLMClient, SchemaValidationError, TransientLLMError
-from src.pipeline.triage import run_triage
+from src.pipeline.triage import run_triage, run_triage_batch
 from src.redaction import redact_text
 from src.version import PROMPT_VERSION
 
@@ -56,6 +58,8 @@ class BackgroundWorker:
         peak_extract_batch: int = 2,
         peak_triage_batch: int = 4,
         peak_windows_utc: Sequence[PeakWindowConfig] = (),
+        triage_request_size: int = 1,
+        event_linker: EventLinker | None = None,
         now_ms_fn: Callable[[], int] = now_utc_ms,
         secrets: tuple[str, ...] = (),
         on_ops_alert: Callable[[str, str], Awaitable[None]] | None = None,
@@ -74,6 +78,8 @@ class BackgroundWorker:
         self._peak_extract_batch = max(1, int(peak_extract_batch))
         self._peak_triage_batch = max(1, int(peak_triage_batch))
         self._peak_windows_utc = tuple(peak_windows_utc)
+        self._triage_request_size = max(1, int(triage_request_size))
+        self._linker = event_linker
         self._now_ms_fn = now_ms_fn
         self._secrets = secrets
         self._on_ops_alert = on_ops_alert
@@ -128,6 +134,9 @@ class BackgroundWorker:
             if self._stop_event.is_set():
                 return processed, True
             raw_id = int(row["id"])
+            if await self._reuse_extraction(row):
+                processed += 1
+                continue
             try:
                 extraction, entities, _ = await run_extraction(
                     self._llm_client,
@@ -137,7 +146,7 @@ class BackgroundWorker:
                     triage_topic=row.get("triage_topic"),
                 )
                 now_ms = now_utc_ms()
-                await self._intel_repo.insert_extraction(
+                entry_id = await self._intel_repo.insert_extraction(
                     raw_item_id=raw_id,
                     extraction=extraction,
                     entities=entities,
@@ -148,6 +157,7 @@ class BackgroundWorker:
                     story_cluster_key=None,
                 )
                 await self._raw_repo.mark_extracted(raw_id)
+                await self._link_event(entry_id, extraction, entities, row)
                 processed += 1
             except (QuotaExceededError, RateLimitCooldownError, TransientLLMError) as exc:
                 logger.info("Worker pausing extract on %s", exc)
@@ -155,6 +165,30 @@ class BackgroundWorker:
             except SchemaValidationError as exc:
                 await self._handle_schema_failure(raw_id, exc)
         return processed, False
+
+    async def _reuse_extraction(self, row: dict[str, Any]) -> bool:
+        """Give a reprint the extraction of the original instead of paying for it again."""
+        if self._linker is None:
+            return False
+        try:
+            entry_id = await self._linker.reuse_extraction(row, prompt_version=self._prompt_version)
+        except Exception as exc:  # the regular extraction still works
+            logger.exception("Reprint check failed for raw_id=%s: %s", row["id"], type(exc).__name__)
+            return False
+        if entry_id is not None:
+            logger.info("raw_id=%s is a reprint; reused as entry %s", row["id"], entry_id)
+        return entry_id is not None
+
+    async def _link_event(
+        self, entry_id: int, extraction: IntelExtractionResult, entities: list[NormalizedEntity], row: dict[str, Any]
+    ) -> None:
+        if self._linker is None:
+            return
+        try:
+            await self._linker.link_entry(
+                entry_id, title=extraction.title_zh, topic=extraction.topic, entities=entities, row=row)
+        except Exception as exc:  # an unlinked entry is still a complete entry
+            logger.exception("Linking entry %s to an event failed: %s", entry_id, type(exc).__name__)
 
     async def _expire_backlog(self) -> None:
         now_ms = self._now_ms_fn()
@@ -170,13 +204,17 @@ class BackgroundWorker:
         pending_rows = await self._raw_repo.fetch_pending_for_triage(limit=limit)
         if len(pending_rows) >= limit:
             await self._expire_backlog()
-        for row in pending_rows:
+        scored: dict[int, TriageResult] = {}
+        for position, row in enumerate(pending_rows):
             self._on_alive()
             if self._stop_event.is_set():
                 return processed, True
             raw_id = int(row["id"])
             try:
-                res = await run_triage(self._llm_client, row)
+                if position % self._triage_request_size == 0:
+                    scored = await self._score_together(
+                        pending_rows[position : position + self._triage_request_size])
+                res = scored.get(raw_id) or await run_triage(self._llm_client, row)
                 keep = bool(res.keep and res.importance_score >= self._triage_min_score)
                 await self._raw_repo.mark_triaged(
                     raw_id,
@@ -194,6 +232,9 @@ class BackgroundWorker:
             except SchemaValidationError as exc:
                 await self._handle_schema_failure(raw_id, exc)
         return processed, False
+
+    async def _score_together(self, rows: list[dict[str, Any]]) -> dict[int, TriageResult]:
+        return await run_triage_batch(self._llm_client, rows) if len(rows) > 1 else {}
 
     async def run_once(self) -> int:
         """Process one extract-first then triage pass using peak/off-peak pacing."""

@@ -19,6 +19,8 @@ from src.collectors.manager import CollectorManager
 from src.common.time_utils import ms_to_iso_uk, now_utc_ms
 from src.config import AppConfig, EnvSettings, load_app_config, load_settings
 from src.engine.dedup import DedupService
+from src.engine.event_linker import EventLinker
+from src.engine.event_pool import EventAwareIntelRepo
 from src.engine.entity_normalizer import EntityNormalizer
 from src.engine.query_service import QueryService
 from src.engine.rate_limiter import RateLimiter
@@ -35,6 +37,7 @@ from src.storage.db.digest_repo import DigestRepo
 from src.storage.db.entity_repo import EntityRepo
 from src.storage.db.intel_repo import IntelRepo
 from src.storage.db.raw_repo import RawRepo
+from src.storage.db.event_repo import EventRepo
 from src.storage.db.state_repo import StateRepo
 from src.storage.db.story_repo import StoryRepo
 from src.storage.markdown_archive import MarkdownArchive
@@ -102,6 +105,7 @@ class IntelHubApp:
         self.digest_repo = DigestRepo(self.db)
         self.story_repo = StoryRepo(self.db)
         self.state_repo = StateRepo(self.db)
+        self.event_repo = EventRepo(self.db)
         self.markdown_archive = MarkdownArchive(settings.INTEL_ARCHIVE_DIR)
 
         alias_lookup = app_config.build_alias_lookup()
@@ -109,7 +113,7 @@ class IntelHubApp:
         self.entity_normalizer = EntityNormalizer(alias_lookup)
         self.query_service = QueryService(
             self.intel_repo, self.entity_repo, self.digest_repo,
-            alias_lookup=alias_lookup, story_repo=self.story_repo,
+            alias_lookup=alias_lookup, story_repo=self.story_repo, event_repo=self.event_repo,
         )
         self.rate_limiter = RateLimiter(
             self.digest_repo,
@@ -171,6 +175,8 @@ class IntelHubApp:
             peak_extract_batch=app_config.pipeline.worker_peak_extract_batch,
             peak_triage_batch=app_config.pipeline.worker_peak_triage_batch,
             peak_windows_utc=app_config.pipeline.llm_peak_windows_utc,
+            triage_request_size=app_config.pipeline.triage_request_size,
+            event_linker=EventLinker(self.event_repo) if app_config.pipeline.event_merging != "off" else None,
             secrets=secrets,
             on_ops_alert=_worker_alert,
             on_alive=lambda: self.liveness.beat("worker"),
@@ -179,7 +185,9 @@ class IntelHubApp:
     def _build_briefings(self, settings: EnvSettings, app_config: AppConfig) -> BriefingService:
         return BriefingService(
             llm_client=self.llm_client,
-            intel_repo=self.intel_repo,
+            intel_repo=(
+                EventAwareIntelRepo(self.intel_repo, self.event_repo)
+                if app_config.pipeline.event_merging == "on" else self.intel_repo),
             digest_repo=self.digest_repo,
             markdown_archive=self.markdown_archive,
             telegram_client=self.telegram_client,

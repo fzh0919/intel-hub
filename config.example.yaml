@@ -22,6 +22,10 @@ pipeline:
   collection_sweep_interval_minutes: 5
   max_sources_per_sweep: 0  # 0 = every due source; hosts are fetched in parallel
   worker_poll_seconds: 15
+  # Items scored per model request; 1 scores every item on its own.
+  triage_request_size: 8
+  # Group reports of the same event: off, shadow (group and show, briefings unchanged) or on.
+  event_merging: shadow
   worker_peak_poll_seconds: 180
   worker_peak_extract_batch: 2
   worker_peak_triage_batch: 4

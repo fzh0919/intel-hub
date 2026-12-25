@@ -11,6 +11,7 @@ from src.common.time_utils import now_utc_ms
 from src.common.entity_ids import canonical_entity_id
 from src.config import AliasEntry
 from src.storage.db.digest_repo import DigestRepo
+from src.storage.db.event_repo import EventRepo
 from src.storage.db.entity_repo import EntityRepo
 from src.storage.db.intel_repo import IntelRepo
 
@@ -27,6 +28,7 @@ _QUESTION_FILLER_RE = re.compile(
 # A question that names only a period is answered from this many of its entries.
 _PERIOD_POOL = 200
 _LOOSE_POOL = 30
+_MAX_PER_EVENT = 2
 _MIN_SHARED_WORDS = 0.35
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]{2,}")
@@ -42,11 +44,13 @@ class QueryService:
         digest_repo: DigestRepo,
         alias_lookup: dict[str, AliasEntry] | None = None,
         story_repo: Any | None = None,
+        event_repo: EventRepo | None = None,
     ) -> None:
         self.intel_repo = intel_repo
         self.entity_repo = entity_repo
         self.digest_repo = digest_repo
         self.story_repo = story_repo
+        self.event_repo = event_repo
         self._alias_lookup: dict[str, AliasEntry] = {
             k.strip().lower(): v for k, v in (alias_lookup or {}).items() if k.strip()
         }
@@ -284,7 +288,22 @@ class QueryService:
             scored.append((rank_score, int(item["published_at_ms"]), item_copy))
 
         scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
-        return [row[2] for row in scored[:top_k]]
+        return (await self._limit_per_event([row[2] for row in scored]))[:top_k]
+
+    async def _limit_per_event(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep the best few reports of each event, so that one story cannot crowd out the rest."""
+        if self.event_repo is None:
+            return rows
+        siblings = await self.event_repo.siblings([int(row["id"]) for row in rows])
+        kept: list[dict[str, Any]] = []
+        per_event: dict[int, int] = {}
+        for row in rows:
+            entry_id = int(row["id"])
+            event = int(siblings[entry_id][0]["id"]) if entry_id in siblings else entry_id
+            per_event[event] = per_event.get(event, 0) + 1
+            if per_event[event] <= _MAX_PER_EVENT:
+                kept.append(row)
+        return kept
 
     async def find_entries(
         self, keywords: str, *, topic: str | None = None, since_ms: int | None = None,
@@ -308,6 +327,20 @@ class QueryService:
     async def list_issue_stories(self, run_key: str) -> list[dict[str, Any]]:
         """Return the items of one issue."""
         return await self.story_repo.list_stories_for_run(run_key) if self.story_repo is not None else []
+
+    async def list_reports(self, intel_id: int) -> list[dict[str, Any]]:
+        """Return every entry about the same event, oldest first."""
+        if self.event_repo is None:
+            return []
+        return (await self.event_repo.siblings([intel_id])).get(intel_id, [])
+
+    async def split_report(self, intel_id: int) -> bool:
+        """Separate an entry from an event it was merged into by mistake."""
+        return self.event_repo is not None and await self.event_repo.split(intel_id) is not None
+
+    async def merge_stats(self, since_ms: int) -> dict[str, int]:
+        """Count recent entries, the events they form and the reprints among them."""
+        return await self.event_repo.merge_stats(since_ms) if self.event_repo is not None else {}
 
     async def get_entry_for_deep_ask(self, intel_id: int) -> dict[str, Any] | None:
         """Load one intel entry with its full raw_text/comments for /ask #<id>."""

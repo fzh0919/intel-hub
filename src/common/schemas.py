@@ -95,6 +95,12 @@ class TriageResult(BaseModel):
     reason: str = Field(..., min_length=1, max_length=400)
 
 
+class TriageBatchResult(BaseModel):
+    """Answer for several items at once; each entry is validated on its own."""
+
+    items: list[Any] = Field(default_factory=list)
+
+
 class EntityExtraction(BaseModel):
     """Candidate entity emitted by Stage 2 extraction."""
 

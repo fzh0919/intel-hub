@@ -258,6 +258,31 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         updated_at_ms INTEGER NOT NULL
     );
     """,
+    """
+    CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        first_seen_ms INTEGER NOT NULL,
+        last_seen_ms INTEGER NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS event_entries (
+        intel_entry_id INTEGER PRIMARY KEY REFERENCES intel_entries(id) ON DELETE CASCADE,
+        event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE
+    );
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_event_entries_event ON event_entries(event_id);
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS text_fingerprints (
+        raw_item_id INTEGER PRIMARY KEY REFERENCES raw_items(id) ON DELETE CASCADE,
+        simhash INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL
+    );
+    """,
 )
 
 _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -272,6 +297,7 @@ _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "intel_entries": (
         ("entities_text", "TEXT NOT NULL DEFAULT ''"),
         ("story_cluster_key", "TEXT"),
+        ("reprint_of", "INTEGER"),
     ),
     "digest_runs": (
         ("status", "TEXT NOT NULL DEFAULT 'SYNTHESIZED'"),
