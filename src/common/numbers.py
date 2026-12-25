@@ -1,4 +1,4 @@
-"""Read quantities from Chinese and English text and compare them (L0, stdlib only)."""
+"""Read quantities from text and compare them: Chinese and English claims, sources in more languages (L0)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
+from src.common.foreign_numbers import foreign_quantities, with_mainland_units
 from src.common.number_words import WORD_VALUES, compound_numbers
 
 _SCALES: dict[str, float] = {
@@ -43,7 +44,9 @@ _WORD_NUMBER_RE = re.compile(
     rf"(?:{_SEP}(?P<percent>percent|per{_SEP}cent|percentage{_SEP}point|basis{_SEP}point))?", re.IGNORECASE)
 _FRACTIONS = {"half": 50.0, "halved": 50.0, "quarter": 25.0, "one-third": 100 / 3, "a third": 100 / 3,
               "two-thirds": 200 / 3, "three-quarters": 75.0, "一半": 50.0, "三分之一": 100 / 3, "三分之二": 200 / 3,
-              "四分之一": 25.0, "四分之三": 75.0, "五分之一": 20.0, "dozen": 12.0, "一打": 12.0}
+              "四分之一": 25.0, "四分之三": 75.0, "五分之一": 20.0, "dozen": 12.0, "一打": 12.0,
+              "半数": 50.0, "절반": 50.0, "hälfte": 50.0, "moitié": 50.0, "ein drittel": 100 / 3, "un tiers": 100 / 3,
+              "zwei drittel": 200 / 3, "deux tiers": 200 / 3, "ein viertel": 25.0, "un quart": 25.0}
 _ZH_DIGITS = {digit: value for value, digit in enumerate("零一二三四五六七八九")} | {"两": 2, "〇": 0}
 _ZH_NUMBER_RE = re.compile(rf"(百分之)?([零〇一二两三四五六七八九十百千万亿点]{{1,12}})({_CHENG})?")
 
@@ -207,7 +210,10 @@ def _idiom_quantities(text: str) -> Iterator[Quantity]:
 def source_quantities(texts: Iterable[str]) -> list[Quantity]:
     """Return every number a source may be read to contain, including numbers written as words."""
     known: set[Quantity] = set()
-    for text in texts:
+    originals = list(texts)
+    for text in originals:
+        known.update(Quantity(value, is_percent=is_percent) for value, is_percent in foreign_quantities(text))
+    for text in dict.fromkeys([*originals, *map(with_mainland_units, originals)]):
         for match in _QUANTITY_RE.finditer(text):
             quantity = _matched_quantity(text, match)
             known.add(quantity)
