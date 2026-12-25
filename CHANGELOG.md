@@ -4,6 +4,35 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
+## [0.7.0] - Unreleased
+
+An interaction release: reading, asking, finding old news and managing sources no longer need typed commands.
+
+### Added
+
+- Plain text is a question. A follow-up such as `那对股价呢？` keeps the subject for 30 minutes, also across a restart; replying to a message asks about that message; `/new` starts over.
+- Buttons below every briefing open an item's facts, viewpoints and sources without a model call. They stay tied to their own issue.
+- `/today` (latest day, by topic), `/find` (archive search by keyword, topic and period, with pages), `/weekly`, and a Telegram command menu.
+- `12-18 晚 E6` or `昨晚 E3` refers to an item of a past issue.
+- `/sources` manages sources: send a site, feed, YouTube channel or subreddit, look at samples, pick a topic. Sources can be tested, switched off and on, and removed when they were added in the chat.
+- `scripts/eval_retrieval.py` measures archive search on a set of questions; a small sample runs in CI.
+
+### Changed
+
+- Questions naming a day, week, month or range are answered from that period only: `昨天`, `上周五`, `过去两周`, `12 月 1 日到 7 日`.
+- `qa_web_mode` defaults to `auto`: a web search runs when the archive has too little, and the `联网再查` button runs one on demand. An explicit `always` in your `config.yaml` is kept.
+- Slow requests show what is happening (archive, web, writing).
+- Archive searches run on two reader threads, so a search over a large archive no longer holds up the bot, the API or a briefing.
+- `/entity` accepts names with spaces.
+
+### Fixed
+
+- `昨天有什么大事` found nothing, and questions worded differently from the archive found nothing when no phrase matched exactly.
+
+### Upgrade
+
+- No migration. Source changes made in the chat are stored in the database and applied on top of `config.yaml`, which is never rewritten.
+
 ## [0.6.0] - Unreleased
 
 A reliability release: briefings arrive on time, nothing that was collected gets lost, and the bot answers while it works.

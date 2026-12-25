@@ -23,26 +23,29 @@ Briefings are sent as one self-contained `.html` file (fonts embedded, works off
 
 ## Telegram commands
 
-The bot only answers your own private chat (`TELEGRAM_CHAT_ID`).
+The bot only answers your own private chat (`TELEGRAM_CHAT_ID`). Most things need no command:
+
+- **Ask:** type a question. A follow-up keeps the subject for 30 minutes; reply to a message to ask about that message. Periods such as `昨天`, `上周五` or `12 月 1 日到 7 日` limit the answer to that time.
+- **Read:** press an item's button below a briefing to see its facts, viewpoints and sources.
+- **Ask about one item:** `E6 影响谁` means the latest issue, `12-18 晚 E6 影响谁` that issue.
+- **Save a page:** send its link. `订阅这个网站` below the reply follows the whole site.
 
 | Command | LLM cost | Description |
 | :--- | :--- | :--- |
-| `<url>` or `/add <url> [topic]` | Queued | Fetch the page as plain text and queue it. `topic` is one of `headlines`, `politics`, `finance`, `tech_ai`. Reports a dedup hit if the item is already stored. |
-| `/ask <question>` | Reserved pool | Answer from the archive with titles, dates and links. Uses web search according to `qa_web_mode`. |
-| `/ask ! <question>` | Reserved pool | Same, but always runs a web search (if configured). |
-| `/ask #<id> [question]` | Reserved pool | Ask about one stored item by id. |
-| `/ask E3 [question]` / `/ask M2 [question]` | Reserved pool | Follow up on a story from the latest evening (`E…`) or morning (`M…`) brief. |
-| `/digest` | None | Latest saved briefing. |
-| `/digest am` / `/digest pm` | None | Latest morning or evening briefing. |
-| `/digest <topic>` | None | Latest briefing filtered to one topic. |
-| `/digest text [am\|pm]` | None | Latest briefing as plain text. |
-| `/digest run [am\|pm]` | Reserved pool | Get a briefing now (default `pm`). Before the scheduled time this is a preview that does not affect the scheduled issue; afterwards it is the official issue if that is still missing. |
+| `/today [topic]` | None | Items of the latest day with a briefing. `topic` is one of `headlines`, `politics`, `finance`, `tech_ai`. |
+| `/find <words>` | None | Search the archive. Topic and period can be part of the words: `/find 上周 关税 finance`. |
+| `/weekly` | None | Latest weekly review. |
+| `/ask <question>` | Reserved pool | Same as typing the question. Uses web search according to `qa_web_mode`; `/ask !…` always does. |
+| `/ask #<id> [question]` | Reserved pool | Ask about one stored entry. |
+| `/new` | None | Start a new subject. |
 | `/cancel` | None | Stop running questions and page fetches. |
-| `/entity <id> [days]` | None | Sentiment timeline of a canonical entity, e.g. `/entity NVDA 30` (default 30 days, max 180). |
-| `/sources` | None | Last success time and circuit-breaker state of each source. |
+| `/add <url> [topic]` | Queued | Same as sending the link, with a topic. Reports a dedup hit if the item is already stored. |
+| `/digest [am\|pm\|topic]` | None | Send a saved briefing again, or one topic of it. `/digest text [am\|pm]` sends plain text. |
+| `/digest run [am\|pm]` | Reserved pool | Get a briefing now (default `pm`). Before the scheduled time this is a preview that does not affect the scheduled issue; afterwards it is the official issue if that is still missing. |
+| `/entity <name> [days]` | None | Sentiment timeline of an entity, e.g. `/entity NVDA 30` (default 30 days, max 180). |
+| `/sources` | None | Failing sources first; buttons show, test, stop and start each one. `/sources add <url>` follows a site, feed, YouTube channel or subreddit after showing samples. |
 | `/quota` | None | Today's (UTC) request and token use, and the state of the reserved budget. |
 | `/status` | None | Queue depth by state, database size, last briefing. |
-| `/help` | None | Command list. |
 
 ## Health and monitoring
 
@@ -85,3 +88,11 @@ To review per-source adoption rates, multi-source aggregation ratios, per-topic 
 ```bash
 docker compose exec intel-hub python scripts/source_stats.py --days 14
 ```
+
+To check archive search after a change, run the evaluation script. It needs no network and no model:
+
+```bash
+python scripts/eval_retrieval.py
+```
+
+With `--cases my.json --db copy.db` it runs your own questions against a copy of your database.

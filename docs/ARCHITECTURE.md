@@ -21,7 +21,7 @@ Code under `src/` is split into six layers. A layer may import only from the lay
 2. **Deduplicate (0 tokens).** An item is dropped if its canonical URL hash (tracking parameters removed, YouTube URLs reduced to the video id) or its normalized content hash already exists. New items enter `raw_items` as `PENDING`.
 3. **Triage and extract (general budget).** The worker scores each item from 1 to 10. Items below `triage_min_score` become `REJECTED`; the rest become `TRIAGED` and are then extracted into a structured entry with summary, stance and normalized entities (`EXTRACTED`). Repeated failures end in `FAILED`.
 4. **Brief (reserved budget).** Morning, evening and weekly jobs read extracted entries through a cursor, not a "last 24 hours" query (see below), and write stories, Markdown and HTML.
-5. **Serve.** `/ask` and the read API query the archive with SQLite FTS5 plus a `LIKE` fallback.
+5. **Serve.** `/ask` and the read API query the archive with SQLite FTS5 plus a `LIKE` fallback, on reader threads. Questions that name a period search only that period.
 
 ## Data model
 

@@ -9,7 +9,7 @@ from typing import Any
 from src.common.entity_ids import canonical_entity_id
 from src.common.schemas import IntelExtractionResult, NormalizedEntity
 from src.common.time_utils import now_utc_ms
-from src.storage.db._ask_search import search_entries
+from src.storage.db._ask_search import search_entries, search_overlap
 from src.storage.db._fts_query import (
     _append_like_clauses,
     _quote_fts_term,
@@ -307,15 +307,24 @@ class IntelRepo:
     ) -> list[dict]:
         """Search entries by relevance, optionally within a period."""
 
-        def _search(conn: sqlite3.Connection) -> list[dict]:
-            rows = search_entries(conn, query, limit=limit, since_ms=since_ms, until_ms=until_ms)
-            entities = _load_entities_map(conn, [int(row["id"]) for row in rows])
-            return [
-                {**_hydrate_entry(row, entities.get(int(row["id"]), [])), "bm25_score": float(row["bm25_score"])}
-                for row in rows
-            ]
+        return await self.db.run_read(lambda conn: self._scored(conn, search_entries(
+            conn, query, limit=limit, since_ms=since_ms, until_ms=until_ms)))
 
-        return await self.db.run_read(_search)
+    async def search_overlap(
+        self, words: list[str], *, min_matches: int, limit: int = 30,
+        since_ms: int | None = None, until_ms: int | None = None,
+    ) -> list[dict]:
+        """Last resort for differently worded questions: entries sharing several words with them."""
+        return await self.db.run_read(lambda conn: self._scored(conn, search_overlap(
+            conn, words, min_matches=min_matches, limit=limit, since_ms=since_ms, until_ms=until_ms)))
+
+    @staticmethod
+    def _scored(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
+        entities = _load_entities_map(conn, [int(row["id"]) for row in rows])
+        return [
+            {**_hydrate_entry(row, entities.get(int(row["id"]), [])), "bm25_score": float(row["bm25_score"])}
+            for row in rows
+        ]
 
     @staticmethod
     def _exclude_sources_clause(exclude_source_ids: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:

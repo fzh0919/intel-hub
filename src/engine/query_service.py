@@ -21,12 +21,13 @@ _TIME_WORD_RE = re.compile(
     r"(?:今天|今日|最近|最新|近期|本周|这周|这一周|昨天|today|latest|recent|this\s+week)", re.IGNORECASE
 )
 _QUESTION_FILLER_RE = re.compile(
-    r"(?:有什么|有哪些|什么|哪些|怎么|如何|多少|是否|帮我|请|告诉我|一下|关于|新闻|消息|资讯|热点|头条|内容|动态)"
+    r"(?:有什么|有哪些|什么|哪些|怎么|如何|多少|是否|帮我|请|告诉我|一下|关于|发生|大事|要闻|重点|重要|事情|事件|新闻|消息|资讯|热点|头条|内容|动态)"
     r"|[的了吗呢我你]"
 )
 # A question that names only a period is answered from this many of its entries.
 _PERIOD_POOL = 200
 _LOOSE_POOL = 30
+_MIN_SHARED_WORDS = 0.35
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]{2,}")
 
@@ -214,6 +215,14 @@ class QueryService:
             )
         return hits, fallback_ids
 
+    async def _search_similar(self, query: str, *, limit: int) -> list[dict[str, Any]]:
+        """Search by shared words when no phrase of the question occurs in the archive."""
+        terms = self._content_terms(query)
+        if len(terms) < 3:
+            return []
+        needed = max(2, math.ceil(len(terms) * _MIN_SHARED_WORDS))
+        return await self.intel_repo.search_overlap(terms[:24], min_matches=needed, limit=limit)
+
     async def _find_candidates(
         self, query: str, *, top_k: int, ref_ms: int
     ) -> tuple[list[dict[str, Any]], set[int]]:
@@ -224,6 +233,8 @@ class QueryService:
                 return hits, fallback_ids
         expanded_q = self._expand_aliases_in_query(query)
         candidates = await self.intel_repo.search_fts_or_like(expanded_q, limit=max(30, top_k * 3))
+        if not candidates:
+            candidates = await self._search_similar(expanded_q, limit=top_k)
         window_hours = self._recency_window_hours(query)
         if window_hours is None or len(candidates) >= 3:
             return candidates, set()

@@ -156,7 +156,7 @@ All keys are optional; defaults are shown. Times are UK local time (`Europe/Lond
 
 | Key | Default | Notes |
 | :--- | :--- | :--- |
-| `qa_web_mode` | `always` | `/ask` web search: `always`; `auto` (only when the archive returns fewer than 3 candidates, or the question asks for recent news and the newest candidate is over 12 hours old); `off`. Needs `TAVILY_API_KEYS`. |
+| `qa_web_mode` | `auto` | Web search for questions: `always`; `auto` (only when the archive returns fewer than 3 candidates, or the question asks for recent news and the newest candidate is over 12 hours old); `off`. Needs `TAVILY_API_KEYS`. |
 | `morning_tavily_budget` | `6` | Max web searches per morning brief. |
 | `evening_tavily_budget` | `44` | Max web searches per evening digest. |
 | `evening_stories_per_topic_min` / `_max` | `0` / `3` | Deep stories per topic. `0` disables per-topic padding; quiet topics show the empty-topic state. `min × 4` must not exceed `evening_deep_max_total`. |
