@@ -14,6 +14,7 @@ from src.pipeline.digest_synthesizer import format_html_link, split_telegram_htm
 logger = logging.getLogger(__name__)
 
 _INLINE_REF_RE = re.compile(r"\[#(\d+)\]|\[W(\d+)\]")
+_UNKNOWN_SOURCE = "（出处无法核对）"
 _CJK_DOMAIN_RE = re.compile(r"([\u4e00-\u9fff：，；、（《【])([A-Za-z0-9-]+\.[A-Za-z]{2,}\b)")
 
 
@@ -97,34 +98,19 @@ def _format_snippet_fallback(
     return pages[0] if pages else lines[0]
 
 
-def _ground_local_citations(
-    result: QaAnswerResult, candidates: list[dict[str, Any]] | None
-) -> list[QaCitation]:
-    """Rebuild local citations from candidate rows and drop ids the model invented."""
-    candidate_by_id: dict[int, dict[str, Any]] = {
-        int(c["id"]): c for c in (candidates or []) if c.get("id") is not None
-    }
-    cites: list[QaCitation] = []
-    for cite in result.citations[:8]:
-        row = candidate_by_id.get(cite.intel_id)
-        if candidates is not None and row is None:
-            continue
-        if row is None:
-            cites.append(cite)
-            continue
-        try:
-            published = ms_to_iso_uk(int(row["published_at_ms"]))
-        except (KeyError, TypeError, ValueError):
-            published = cite.published_at_uk
-        cites.append(
-            QaCitation(
-                intel_id=cite.intel_id,
-                title_zh=str(row.get("title_zh") or cite.title_zh),
-                published_at_uk=published,
-                url=row.get("url"),
-            )
-        )
-    return cites
+def _citation_of(row: dict[str, Any]) -> QaCitation:
+    return QaCitation(
+        intel_id=int(row["id"]), title_zh=str(row.get("title_zh") or f"#{row['id']}"),
+        published_at_uk=ms_to_iso_uk(int(row["published_at_ms"])), url=row.get("url"))
+
+
+def _local_citations(result: QaAnswerResult, candidates: list[dict[str, Any]]) -> tuple[dict[int, QaCitation], list[int]]:
+    """Return citations for all evidence rows, and which of them the model listed.
+
+    Titles, dates and links come from the archive, never from the model.
+    """
+    known = {int(row["id"]): _citation_of(row) for row in candidates if row.get("id") is not None}
+    return known, [cite.intel_id for cite in result.citations[:8] if cite.intel_id in known]
 
 
 def _rebuild_web_citations(web_results: list[dict[str, Any]] | None) -> list[WebCitation]:
@@ -152,14 +138,13 @@ def _rebuild_web_citations(web_results: list[dict[str, Any]] | None) -> list[Web
 def _render_qa_html(
     result: QaAnswerResult,
     *,
-    candidates: list[dict[str, Any]] | None = None,
+    candidates: list[dict[str, Any]],
     web_results: list[dict[str, Any]] | None = None,
     web_meta: dict[str, Any] | None = None,
 ) -> str:
     escaped = html.escape(_space_bare_domains(result.answer_zh), quote=True)
 
-    cites = _ground_local_citations(result, candidates)
-    cite_by_id = {c.intel_id: c for c in cites}
+    cite_by_id, listed_ids = _local_citations(result, candidates)
     used_ids: set[int] = set()
 
     # The model's own web_citations are ignored: web ids always map to Tavily order.
@@ -172,20 +157,26 @@ def _render_qa_html(
             cid = int(match.group(1))
             cite = cite_by_id.get(cid)
             if cite is None:
-                return ""
+                return _UNKNOWN_SOURCE
             used_ids.add(cid)
             return f"\n{_format_citation_line(cite)}"
         wid = int(match.group(2))
         wcite = web_by_id.get(wid)
         if wcite is None:
-            return ""
+            return _UNKNOWN_SOURCE
         used_web_ids.add(wid)
         return f"\n{_format_web_citation_line(wcite)}"
 
     rendered_body = _INLINE_REF_RE.sub(_replace_ref, escaped).strip()
 
     blocks = [rendered_body]
-    rem_archive = [c for c in cites if c.intel_id not in used_ids]
+    if not result.enough_evidence:
+        blocks.insert(0, "<b>证据不足，以下结论仅供参考</b>")
+        if result.missing_zh.strip():
+            blocks.append(f"<b>没查到：</b>{html.escape(result.missing_zh.strip(), quote=True)}")
+    if not (used_ids or used_web_ids or listed_ids):
+        blocks.append("<i>这个回答没有标明出处，下面的条目只是检索结果。</i>" if web_cites else "<i>这个回答没有标明出处。</i>")
+    rem_archive = [cite_by_id[cid] for cid in dict.fromkeys(listed_ids) if cid not in used_ids]
     rem_web = [w for w in web_cites if w.web_id not in used_web_ids]
     if rem_archive or rem_web:
         header = "<b>参考来源：</b>" if not (used_ids or used_web_ids) else "<b>其他参考来源：</b>"
@@ -202,12 +193,7 @@ def _render_qa_html(
 
 
 def _with_linked_citations(result: QaAnswerResult, rows: list[dict[str, Any]]) -> QaAnswerResult:
-    """Rebuild deterministic local citations from evidence rows when the model omitted them."""
+    """List the evidence rows as citations when the model omitted them."""
     if result.citations or not rows:
         return result
-    cites = [
-        QaCitation(intel_id=int(r["id"]), title_zh=str(r.get("title_zh") or f"#{r['id']}"),
-                   published_at_uk=ms_to_iso_uk(int(r["published_at_ms"])), url=r.get("url"))
-        for r in rows[:6]
-    ]
-    return QaAnswerResult(answer_zh=result.answer_zh, citations=cites)
+    return result.model_copy(update={"citations": [_citation_of(row) for row in rows[:6]]})

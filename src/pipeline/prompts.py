@@ -389,6 +389,14 @@ def _pack_qa_snippets(
     return snippets, web_snippets
 
 
+THIN_EVIDENCE_SCHEMA = ', "enough_evidence": bool, "missing_zh": str(<=300)}'
+THIN_EVIDENCE_RULE = (
+    "Set enough_evidence=false when the evidence does not settle the question. answer_zh then has exactly two short "
+    "paragraphs, starting with 结论： (what can be said, or that it cannot be answered) and 依据： (what the evidence "
+    "does show, with citations), and missing_zh names what was not found. Otherwise leave missing_zh empty. "
+)
+
+
 def _period_guidance(question: str, now_ms: int | None) -> str:
     window, _ = find_date_window(question, now_ms if now_ms is not None else now_utc_ms())
     if window is None:
@@ -416,7 +424,7 @@ def build_qa_prompts(
     schema = (
         '{"answer_zh": str(<=6000), '
         '"citations": [{"intel_id": int, "title_zh": str, "published_at_uk": str, "url": str|null}](<=8), '
-        '"web_citations": [{"web_id": int, "title": str, "url": str, "published_date": str|null}](<=5)}'
+        '"web_citations": [{"web_id": int, "title": str, "url": str, "published_date": str|null}](<=5)' + THIN_EVIDENCE_SCHEMA
     )
     system = _system_guard(nonce, schema, now_ms=now_ms)
     web_guidance = (
@@ -433,7 +441,7 @@ def build_qa_prompts(
         f"{_READABLE_ZH_STYLE} "
         "For multi-item news summaries, separate each item with a blank line so it is comfortable to read on mobile. "
         f"{web_guidance}"
-        "Never invent facts not in the provided snippets.\n"
+        f"Never invent facts not in the provided snippets. {THIN_EVIDENCE_RULE}\n"
         f"{_period_guidance(question, now_ms)}"
         f"Question: {scrub_untrusted_tags(question)}\n\n{wrapped}"
     )
@@ -465,7 +473,7 @@ def build_deep_ask_prompts(
     wrapped, _ = wrap_untrusted(json.dumps(payload, ensure_ascii=False), nonce=nonce)
     schema = (
         '{"answer_zh": str(<=11000), "citations": [{"intel_id": int, '
-        '"title_zh": str, "published_at_uk": str, "url": str|null}](<=4)}'
+        '"title_zh": str, "published_at_uk": str, "url": str|null}](<=4)' + THIN_EVIDENCE_SCHEMA
     )
     system = _system_guard(nonce, schema, now_ms=now_ms)
     focus = (

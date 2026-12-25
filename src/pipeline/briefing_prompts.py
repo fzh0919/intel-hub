@@ -11,7 +11,7 @@ from src.common.text_norm import wrap_untrusted
 from src.pipeline.briefing_packing import (  # noqa: F401  (re-exported for callers/tests)
     _pack_entries, _pack_entries_fair, _safe, _uk, build_brief_story_prompts,
 )
-from src.pipeline.prompts import _READABLE_ZH_STYLE, _system_guard
+from src.pipeline.prompts import _READABLE_ZH_STYLE, THIN_EVIDENCE_RULE, THIN_EVIDENCE_SCHEMA, _system_guard
 PLAIN_READABLE_ZH_STYLE = _READABLE_ZH_STYLE
 _TOPICS_ENUM = "|".join(ACTIVE_TOPICS)
 _FILLER_BAN = (
@@ -472,7 +472,7 @@ def build_story_deep_ask_prompts(
     schema = (
         '{"answer_zh": str(<=11000), '
         '"citations": [{"intel_id": int, "title_zh": str, "published_at_uk": str, "url": str|null}](<=8), '
-        '"web_citations": [{"web_id": int, "title": str, "url": str, "published_date": str|null}](<=5)}'
+        '"web_citations": [{"web_id": int, "title": str, "url": str, "published_date": str|null}](<=5)' + THIN_EVIDENCE_SCHEMA
     )
     system = _system_guard(nonce, schema, now_ms=now_ms)
     user = (
@@ -482,7 +482,7 @@ def build_story_deep_ask_prompts(
         "Cite archive facts with [#123] using the exact intel_id, and web facts with [W1], [W2], ... using "
         "the exact web_id; also list them in citations / web_citations. Never cite an id that is not in the "
         "provided evidence, never invent URLs, facts, quotes, or numbers. If the evidence is thin or "
-        "conflicting, say so plainly and explain what is missing rather than guessing. Keep the distinction "
+        f"conflicting, say so plainly rather than guessing. {THIN_EVIDENCE_RULE}Keep the distinction "
         "between confirmed multi-source facts, official claims, and contested interpretations. Make sure "
         "the answer speaks to the user's exact question, not just a generic summary of the story. "
         "Output JSON only.\n\n"

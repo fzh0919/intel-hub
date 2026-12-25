@@ -855,7 +855,9 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                         url="https://example.com/news/1",
                     )
                 ],
-            )
+            ),
+            candidates=[{"id": 1, "title_zh": "测试来源", "published_at_ms": 1_796_558_400_000,
+                         "url": "https://example.com/news/1"}],
         )
         self.assertGreater(len(rendered), 3800)
         self.assertIn("参考来源：", rendered)
@@ -898,7 +900,13 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                         url="https://example.com/99",
                     ),
                 ],
-            )
+            ),
+            candidates=[
+                {"id": 42, "title_zh": "Agent Memory 热帖", "published_at_ms": 1_796_515_560_000,
+                 "url": "https://news.ycombinator.com/item?id=50779419"},
+                {"id": 99, "title_zh": "未在正文中标注的来源", "published_at_ms": 1_796_529_780_000,
+                 "url": "https://example.com/99"},
+            ],
         )
         self.assertIn("同样引发分歧： hatchery.build", rendered)
         self.assertIn("↳ <code>#42</code>", rendered)

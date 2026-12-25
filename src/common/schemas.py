@@ -354,6 +354,13 @@ class QaAnswerResult(BaseModel):
     answer_zh: str = Field(..., min_length=1, max_length=12000)
     citations: list[QaCitation] = Field(default_factory=list, max_length=8)
     web_citations: list[WebCitation] = Field(default_factory=list, max_length=5)
+    enough_evidence: bool = True
+    missing_zh: str = Field(default="", max_length=600)
+
+    @field_validator("missing_zh", mode="before")
+    @classmethod
+    def _truncate_missing(cls, value: Any) -> Any:
+        return "" if value is None else value[:600] if isinstance(value, str) else value
 
     @model_validator(mode="before")
     @classmethod
