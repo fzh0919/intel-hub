@@ -108,22 +108,40 @@ class BriefingService:
             return await self.run_scheduled(edition, now_ms=ts_ms, uk_date=today)
         return await self._run_preview(edition, ts_ms=ts_ms, uk_date=today)
 
+    async def run_dry(self, edition: Edition | Literal["weekly"]) -> dict[str, Any]:
+        """Write an issue without sending it, storing it or claiming its material."""
+        ts_ms = self._now_ms_fn()
+        if edition != "weekly":
+            return await self._run_preview(edition, ts_ms=ts_ms, uk_date=ms_to_uk_date(ts_ms), deliver=False)
+        async with self._lock:
+            return await self._write_weekly(
+                ts_ms, None, digest_repo=PreviewDigestRepo(self._digest_repo, ""), markdown_archive=self._preview_archive())
+
     async def run_weekly(self, *, now_ms: int | None = None, week_key: str | None = None) -> dict[str, Any]:
         """Run the weekly review and deliver it."""
         ts_ms = now_ms if now_ms is not None else self._now_ms_fn()
         async with self._lock:
-            res = await run_weekly_meta(
-                llm_client=self._llm_client,
-                intel_repo=self._intel_repo,
-                digest_repo=self._digest_repo,
-                markdown_archive=self._markdown_archive,
-                story_repo=self._story_repo,
-                week_key=week_key,
-                min_score=self._digest_min_score,
-                now_ms=ts_ms,
-                options=await self._html_options(),
-            )
+            res = await self._write_weekly(
+                ts_ms, week_key, digest_repo=self._digest_repo, markdown_archive=self._markdown_archive)
             return await self._deliver_weekly(res)
+
+    async def _write_weekly(
+        self, ts_ms: int, week_key: str | None, *, digest_repo: Any, markdown_archive: Any
+    ) -> dict[str, Any]:
+        return await run_weekly_meta(
+            llm_client=self._llm_client,
+            intel_repo=self._intel_repo,
+            digest_repo=digest_repo,
+            markdown_archive=markdown_archive,
+            story_repo=self._story_repo,
+            week_key=week_key,
+            min_score=self._digest_min_score,
+            now_ms=ts_ms,
+            options=await self._html_options(),
+        )
+
+    def _preview_archive(self) -> MarkdownArchive:
+        return MarkdownArchive(self._settings.INTEL_ARCHIVE_DIR / "preview")
 
     def is_due(self, edition: Edition, ts_ms: int) -> bool:
         """True inside the window in which today's official issue may be produced."""
@@ -203,17 +221,19 @@ class BriefingService:
             images=cfg.html_evening_images_enabled, max_photos=cfg.html_evening_max_photos,
             fonts_dir=self._settings.INTEL_FONTS_DIR, bot_username=str(await lookup()) if lookup is not None else "")
 
-    async def _run_preview(self, edition: Edition, *, ts_ms: int, uk_date: str) -> dict[str, Any]:
+    async def _run_preview(self, edition: Edition, *, ts_ms: int, uk_date: str, deliver: bool = True) -> dict[str, Any]:
         deadline = self._mono_fn() + SYNTHESIS_TIMEOUT_SEC
         async with self._lock:
             res = await self._synthesize(
                 edition, ts_ms=ts_ms, uk_date=uk_date, deadline=deadline,
                 digest_repo=PreviewDigestRepo(self._digest_repo, uk_date),
                 story_repo=PreviewStoryRepo(self._story_repo) if self._story_repo is not None else None,
-                markdown_archive=MarkdownArchive(self._settings.INTEL_ARCHIVE_DIR / "preview"),
+                markdown_archive=self._preview_archive(),
                 state_repo=None,
             )
             res["preview"] = True
+            if not deliver:
+                return res
             res["telegram_sent"] = await self._send(
                 date=f"preview-{res['uk_date']}",
                 chunks=[_PREVIEW_NOTE, *(res.get("telegram_chunks") or [])],

@@ -19,7 +19,8 @@ from src.common.schemas import StageName
 from src.common.time_utils import ms_to_uk_date, now_utc_ms
 from src.config import EnvSettings
 from src.engine.rate_limiter import RateLimiter
-from src.pipeline.llm_compat import UpstreamCompat, compact_schema, extract_tokens
+from src.pipeline.llm_compat import compact_schema, extract_tokens
+from src.pipeline.llm_endpoints import Endpoint, EndpointRouter, endpoints_from
 from src.pipeline.prompts import build_repair_prompts
 from src.redaction import redact_text
 
@@ -44,6 +45,7 @@ class TransientLLMError(RuntimeError):
     """Raised on 429/5xx/network outages; must NOT increment raw_items.retry_count."""
 
     retry_after: float | None = None
+    cooldown: float = 30.0
 
 
 class UpstreamThrottleError(TransientLLMError):
@@ -93,8 +95,9 @@ class LLMClient:
         now_ms_fn: Callable[[], int] = now_utc_ms,
         worker_reasoning_effort: str | None = None,
         synthesis_reasoning_effort: str | None = None,
+        mono_fn: Callable[[], float] = time.monotonic,
+        on_switch: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
-        self._settings = settings
         self._rate_limiter = rate_limiter
         self._digest_repo = digest_repo
         self._secrets = settings.secret_values()
@@ -105,18 +108,15 @@ class LLMClient:
         self._now_ms_fn = now_ms_fn
         self._worker_reasoning_effort = worker_reasoning_effort
         self._synthesis_reasoning_effort = synthesis_reasoning_effort
-        self._compat = UpstreamCompat()
+        self._router = EndpointRouter(endpoints_from(settings), mono_fn=mono_fn)
+        self._on_switch = on_switch
         self._rejected_in_a_row = 0
-        self._endpoint = f"{settings.LLM_BASE_URL}/chat/completions"
         self._session_header = settings.LLM_SESSION_HEADER
         self._client = httpx.AsyncClient(
             timeout=timeout_sec,
             follow_redirects=False,
             transport=transport,
-            headers={
-                "Authorization": f"Bearer {settings.LLM_API_KEY}",
-                "Content-Type": "application/json",
-            },
+            headers={"Content-Type": "application/json"},
         )
 
     async def close(self) -> None:
@@ -133,12 +133,13 @@ class LLMClient:
         latency_ms: int,
         success: bool,
         error_code: str | None,
+        endpoint: Endpoint,
     ) -> None:
         ts_ms = self._now_ms_fn()
         await self._digest_repo.log_llm_usage(
             uk_date=ms_to_uk_date(ts_ms),
             stage=stage,
-            model_name=self._model_for(stage),
+            model_name=self._model_for(stage, endpoint),
             prompt_tokens=prompt_tokens,
             cached_tokens=cached_tokens,
             output_tokens=output_tokens,
@@ -148,12 +149,10 @@ class LLMClient:
             created_at_ms=ts_ms,
         )
 
-    def _model_for(self, stage: str) -> str:
+    def _model_for(self, stage: str, endpoint: Endpoint | None = None) -> str:
         """Return the synthesis override model for synthesis stages, else the worker model."""
-        override = self._settings.LLM_SYNTHESIS_MODEL.strip()
-        if override and stage in _SYNTHESIS_STAGES:
-            return override
-        return self._settings.LLM_MODEL
+        target = endpoint or self._router.current()
+        return target.synthesis_model if target.synthesis_model and stage in _SYNTHESIS_STAGES else target.model
 
     def _new_session_id(self, stage: str) -> str | None:
         return f"intel-hub-{stage}-{uuid.uuid4().hex[:12]}" if self._session_header else None
@@ -177,10 +176,12 @@ class LLMClient:
         return None
 
     def _build_payload(
-        self, system_prompt: str, user_prompt: str | list[dict[str, Any]], max_tokens: int, *, stage: str = ""
+        self, system_prompt: str, user_prompt: str | list[dict[str, Any]], max_tokens: int, *, stage: str = "",
+        endpoint: Endpoint | None = None,
     ) -> dict[str, Any]:
+        target = endpoint or self._router.current()
         payload: dict[str, Any] = {
-            "model": self._model_for(stage),
+            "model": self._model_for(stage, target),
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -192,39 +193,41 @@ class LLMClient:
         effort = self._reasoning_effort_for(stage)
         if effort:
             payload["reasoning_effort"] = effort
-        self._compat.prepare(payload)
+        target.compat.prepare(payload)
         return payload
 
-    async def _reject_http_status(self, resp: httpx.Response, *, stage: str, latency_ms: int) -> None:
+    async def _reject_http_status(self, resp: httpx.Response, *, stage: str, latency_ms: int, endpoint: Endpoint) -> None:
         """Log failed usage and raise the correct transient/throttle error for 429/5xx."""
         await self._log_usage(
             stage=stage, prompt_tokens=0, cached_tokens=0, output_tokens=0,
-            latency_ms=latency_ms, success=False, error_code=f"HTTP_{resp.status_code}",
+            latency_ms=latency_ms, success=False, error_code=f"HTTP_{resp.status_code}", endpoint=endpoint,
         )
         retry_after = _parse_retry_after(resp.headers)
         if resp.status_code == 429 and retry_after and retry_after > 300.0:
             capped = min(retry_after, 3600.0)
-            if stage != "html_translate": self._rate_limiter.set_cooldown(capped)
-            raise UpstreamThrottleError(f"HTTP 429 Retry-After={capped:.0f}s")
+            throttled = UpstreamThrottleError(f"HTTP 429 Retry-After={capped:.0f}s")
+            throttled.cooldown = capped
+            raise throttled
         err = TransientLLMError(f"HTTP {resp.status_code}")
         err.retry_after = retry_after
         raise err
 
     async def _post_with_param_fallbacks(
-        self, payload: dict[str, Any], headers: dict[str, str] | None, stage: str
+        self, payload: dict[str, Any], headers: dict[str, str], stage: str, endpoint: Endpoint
     ) -> httpx.Response:
         """POST, retrying while an HTTP 400 names a parameter that can be dropped or lowered."""
         for _ in range(_MAX_PARAM_RETRIES):
             started = time.monotonic()
             resp = await self._client.post(
-                self._endpoint, json=payload, headers=headers, timeout=self._timeout_for(stage))
-            if resp.status_code != 400 or not self._compat.adapt(payload, resp, stage):
+                endpoint.url, json=payload, headers=headers, timeout=self._timeout_for(stage))
+            if resp.status_code != 400 or not endpoint.compat.adapt(payload, resp, stage):
                 return resp
             await self._log_usage(
                 stage=stage, prompt_tokens=0, cached_tokens=0, output_tokens=0,
-                latency_ms=int((time.monotonic() - started) * 1000), success=False, error_code="PARAM_REJECTED")
+                latency_ms=int((time.monotonic() - started) * 1000), success=False, error_code="PARAM_REJECTED",
+                endpoint=endpoint)
         return await self._client.post(
-            self._endpoint, json=payload, headers=headers, timeout=self._timeout_for(stage))
+            endpoint.url, json=payload, headers=headers, timeout=self._timeout_for(stage))
 
     def _client_error(self, status_code: int, stage: str, safe_err: str) -> Exception:
         """Map a 4xx: bad credentials stop everything, a refused request only fails itself."""
@@ -235,8 +238,9 @@ class LLMClient:
             self._rejected_in_a_row += 1
             if self._rejected_in_a_row < _REJECTIONS_BEFORE_COOLDOWN:
                 return RequestRejectedError(message)
-        self._rate_limiter.set_cooldown(300.0)
-        return UpstreamThrottleError(message)
+        refused = UpstreamThrottleError(message)
+        refused.cooldown = 300.0
+        return refused
 
     async def _post_once(
         self,
@@ -245,18 +249,19 @@ class LLMClient:
         user_prompt: str | list[dict[str, Any]],
         max_tokens: int,
         est_tokens: int,
-        session_id: str | None = None,
+        session_id: str | None,
+        endpoint: Endpoint,
     ) -> tuple[str, str | None]:
         lease_id = await self._rate_limiter.acquire(stage, est_tokens=est_tokens)
         actual_tokens: int | None = None
         started = time.monotonic()
-        payload = self._build_payload(system_prompt, user_prompt, max_tokens, stage=stage)
-        req_headers = {self._session_header: session_id} if session_id else None
+        payload = self._build_payload(system_prompt, user_prompt, max_tokens, stage=stage, endpoint=endpoint)
+        req_headers = {"Authorization": f"Bearer {endpoint.api_key}"} | ({self._session_header: session_id} if session_id else {})
         try:
-            resp = await self._post_with_param_fallbacks(payload, req_headers, stage)
+            resp = await self._post_with_param_fallbacks(payload, req_headers, stage, endpoint)
             latency_ms = int((time.monotonic() - started) * 1000)
             if resp.status_code == 429 or resp.status_code >= 500:
-                await self._reject_http_status(resp, stage=stage, latency_ms=latency_ms)
+                await self._reject_http_status(resp, stage=stage, latency_ms=latency_ms, endpoint=endpoint)
 
             resp.raise_for_status()
             body = resp.json()
@@ -265,7 +270,7 @@ class LLMClient:
             actual_tokens = p_tok + o_tok
             await self._log_usage(
                 stage=stage, prompt_tokens=p_tok, cached_tokens=c_tok, output_tokens=o_tok,
-                latency_ms=latency_ms, success=True, error_code=None,
+                latency_ms=latency_ms, success=True, error_code=None, endpoint=endpoint,
             )
             choice = (body.get("choices") or [{}])[0]
             content = str((choice.get("message") or {}).get("content") or "")
@@ -275,7 +280,7 @@ class LLMClient:
             safe_err = redact_text(f"{type(exc).__name__}: {exc}", self._secrets)
             await self._log_usage(
                 stage=stage, prompt_tokens=0, cached_tokens=0, output_tokens=0,
-                latency_ms=latency_ms, success=False, error_code="INVALID_JSON",
+                latency_ms=latency_ms, success=False, error_code="INVALID_JSON", endpoint=endpoint,
             )
             raise TransientLLMError(f"LLM returned non-JSON HTTP 200 body: {safe_err}") from exc
         except httpx.HTTPError as exc:
@@ -288,7 +293,8 @@ class LLMClient:
             safe_err = redact_text(detail, self._secrets)
             await self._log_usage(
                 stage=stage, prompt_tokens=0, cached_tokens=0, output_tokens=0,
-                latency_ms=latency_ms, success=False, error_code=f"HTTP_{status_code}" if status_code else type(exc).__name__,
+                latency_ms=latency_ms, success=False, endpoint=endpoint,
+                error_code=f"HTTP_{status_code}" if status_code else type(exc).__name__,
             )
             if status_code in {401, 403} or status_code in _REQUEST_REJECTED:
                 raise self._client_error(status_code, stage, safe_err) from exc
@@ -305,15 +311,45 @@ class LLMClient:
         est_tokens: int,
         session_id: str | None = None,
     ) -> tuple[str, str | None]:
-        last_exc: TransientLLMError | None = None
-        for attempt in range(3):
+        """Call the endpoint that is up; a call the main endpoint fails for good goes to the backup."""
+        while True:
+            endpoint = self._router.current()
             try:
-                return await self._post_once(stage, system_prompt, user_prompt, max_tokens, est_tokens, session_id)
+                answer = await self._attempts(
+                    stage, system_prompt, user_prompt, max_tokens, est_tokens, session_id, endpoint)
+            except TransientLLMError as exc:
+                if stage in _BEST_EFFORT_STAGES:  # extras never slow down or redirect the other stages
+                    raise
+                retry, notice = self._router.failed(endpoint, wait_sec=exc.cooldown)
+                await self._announce(notice)
+                if retry:
+                    continue
+                self._rate_limiter.set_cooldown(exc.cooldown)
+                raise
+            await self._announce(self._router.succeeded(endpoint))
+            return answer
+
+    async def _announce(self, notice: str | None) -> None:
+        if notice:
+            logger.warning("%s", notice)
+            if self._on_switch is not None:
+                await self._on_switch(notice)
+
+    async def _attempts(
+        self, stage: str, system_prompt: str, user_prompt: str | list[dict[str, Any]], max_tokens: int,
+        est_tokens: int, session_id: str | None, endpoint: Endpoint,
+    ) -> tuple[str, str | None]:
+        last_exc: TransientLLMError | None = None
+        last = 0 if self._router.is_trial(endpoint) else 2
+        for attempt in range(last + 1):
+            try:
+                return await self._post_once(
+                    stage, system_prompt, user_prompt, max_tokens, est_tokens, session_id, endpoint)
             except UpstreamThrottleError:
                 raise
             except TransientLLMError as exc:
                 last_exc = exc
-                if attempt == 2:
+                if attempt == last:
                     break
                 retry_after = exc.retry_after
                 base_wait = retry_after if retry_after is not None else _BACKOFF_SCHEDULE[attempt]
@@ -321,7 +357,6 @@ class LLMClient:
                 logger.warning("LLM transient error (%s), backing off %.2fs", exc, delay)
                 await self._sleep_fn(delay)
         assert last_exc is not None
-        if stage != "html_translate": self._rate_limiter.set_cooldown(30.0)  # translation never cools down other stages
         raise last_exc
 
     def _validate_schema(self, raw_content: str, schema_cls: type[TModel]) -> TModel:

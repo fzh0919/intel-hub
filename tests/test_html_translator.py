@@ -538,7 +538,8 @@ class CooldownIsolationTests(unittest.IsolatedAsyncioTestCase):
         repo.log_llm_usage = AsyncMock()
         settings = SimpleNamespace(
             LLM_BASE_URL="https://llm.example.test/v1", LLM_API_KEY="test-key", LLM_MODEL="worker-model",
-            LLM_SYNTHESIS_MODEL="synthesis-model", LLM_SESSION_HEADER="", secret_values=lambda: ())
+            LLM_SYNTHESIS_MODEL="synthesis-model", LLM_FALLBACK_BASE_URL="", LLM_SESSION_HEADER="",
+            secret_values=lambda: ())
         client = LLMClient(
             settings, limiter, repo, sleep_fn=AsyncMock(),
             transport=httpx.MockTransport(lambda _req: httpx.Response(status, headers=headers, json={})))
@@ -569,7 +570,8 @@ class StageRoutingTests(unittest.TestCase):
     def test_routes_to_worker_model_and_reserved_pool(self) -> None:
         settings = SimpleNamespace(
             LLM_BASE_URL="https://llm.example.test/v1", LLM_API_KEY="k", LLM_MODEL="worker-model",
-            LLM_SYNTHESIS_MODEL="synthesis-model", LLM_SESSION_HEADER="", secret_values=lambda: ())
+            LLM_SYNTHESIS_MODEL="synthesis-model", LLM_FALLBACK_BASE_URL="", LLM_SESSION_HEADER="",
+            secret_values=lambda: ())
         client = LLMClient(settings, MagicMock(), MagicMock(),
                            worker_reasoning_effort="low", synthesis_reasoning_effort="high")
         try:

@@ -360,7 +360,7 @@ class SynthesisModelAndReasoningTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("reasoning_effort", payloads[1])
             self.assertEqual(limiter.cooldowns, [])
             self.assertEqual(limiter.acquires, 1)
-            self.assertIn("reasoning_effort", client._compat._dropped[settings.LLM_MODEL])
+            self.assertIn("reasoning_effort", client._router.current().compat._dropped[settings.LLM_MODEL])
             self.assertEqual([row["error_code"] for row in repo.usage_logs], ["PARAM_REJECTED", None])
             self.assertTrue(repo.usage_logs[1]["success"])
 

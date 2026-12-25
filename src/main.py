@@ -19,6 +19,7 @@ from src.briefing_service import BriefingService
 from src.collectors.manager import CollectorManager
 from src.common.time_utils import ms_to_iso_uk, now_utc_ms
 from src.config import AppConfig, EnvSettings, load_app_config, load_settings
+from src.dry_run import DryRunEdition, dry_run
 from src.engine.dedup import DedupService
 from src.engine.event_linker import EventLinker
 from src.engine.event_pool import EventAwareIntelRepo
@@ -139,6 +140,9 @@ class IntelHubApp:
         async def _worker_alert(severity: str, message: str) -> None:
             await self.ops_notifier.send(message, severity=severity, alert_key="worker_failed_ceiling")  # type: ignore[arg-type]
 
+        async def _model_switch(notice: str) -> None:
+            await self.ops_notifier.send(notice, severity="WARN", title="模型端点切换", alert_key=notice[:20])
+
         self.collector_manager = CollectorManager(
             app_config.sources,
             self.raw_repo,
@@ -160,6 +164,7 @@ class IntelHubApp:
             self.digest_repo,
             worker_reasoning_effort=app_config.pipeline.worker_reasoning_effort,
             synthesis_reasoning_effort=app_config.pipeline.synthesis_reasoning_effort,
+            on_switch=_model_switch,
         )
         self.web_search = TavilySearchClient(
             settings.tavily_api_keys(),
@@ -330,6 +335,21 @@ class IntelHubApp:
                 logger.warning("Shutdown step '%s' raised: %s", name, redact_text(str(exc), self.settings.secret_values()))
 
 
+async def run_dry(edition: DryRunEdition) -> None:
+    """Write one issue and print it; the service itself may keep running next to this."""
+    settings = load_settings()
+    configure_logging(settings.secret_values())
+    logging.getLogger().setLevel(logging.WARNING)
+    app_config = load_app_config(settings.INTEL_CONFIG_PATH)
+    app_config.activate()
+    app = IntelHubApp(settings, app_config, no_bot=True)
+    try:
+        await app.db.init()
+        print(await dry_run(app.briefings, app.digest_repo, edition))
+    finally:
+        await app.close()
+
+
 async def run_forever(*, no_bot: bool = False) -> None:
     """Run IntelHubApp until SIGTERM or SIGINT."""
     settings = load_settings()
@@ -357,9 +377,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint supporting --no-bot for local development."""
     parser = argparse.ArgumentParser(description="Intel Hub 24/7 intelligence service")
     parser.add_argument("--no-bot", action="store_true", help="Disable Telegram Long Polling")
+    parser.add_argument(
+        "--dry-run", choices=("am", "pm", "weekly"), help="Write one issue and print it; nothing is sent or stored")
     args = parser.parse_args(argv)
     try:
-        asyncio.run(run_forever(no_bot=args.no_bot))
+        asyncio.run(run_dry(args.dry_run) if args.dry_run else run_forever(no_bot=args.no_bot))
     except KeyboardInterrupt:
         return 0
     return 0

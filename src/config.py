@@ -26,13 +26,40 @@ def _is_placeholder_secret(value: str) -> bool:
     return any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES)
 
 
-def _is_ip_literal(host: str) -> bool:
-    cleaned = host.strip("[]")
+_PRIVATE_NAME_SUFFIXES = (".local", ".lan", ".internal", ".home.arpa")
+
+
+def _ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
-        ipaddress.ip_address(cleaned)
-        return True
+        return ipaddress.ip_address(host.strip("[]"))
     except ValueError:
-        return False
+        return None
+
+
+def _is_private_host(host: str) -> bool:
+    """True for addresses that cannot leave the local network: private IPs, container names and local names."""
+    address = _ip_literal(host)
+    if address is not None:
+        return address.is_private and not address.is_unspecified and not address.is_link_local
+    return "." not in host or host.lower().endswith(_PRIVATE_NAME_SUFFIXES)
+
+
+def _checked_llm_url(name: str, value: str, *, allow_private_http: bool) -> str:
+    """Return a cleaned model address; plain HTTP and raw IPs pass only for a local model that was asked for."""
+    url = value.strip().rstrip("/")
+    parsed = urlsplit(url)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"{name} must not contain userinfo")
+    if not parsed.hostname:
+        raise ValueError(f"{name} must include a hostname")
+    if allow_private_http and parsed.scheme.lower() in {"http", "https"} and _is_private_host(parsed.hostname):
+        return url
+    if parsed.scheme.lower() != "https":
+        raise ValueError(
+            f"{name} must use https:// (plain http is only allowed for a private address with LLM_ALLOW_PRIVATE_HTTP=true)")
+    if _ip_literal(parsed.hostname) is not None:
+        raise ValueError(f"{name} must use a hostname, not a raw IP address")
+    return url
 
 
 class EnvSettings(BaseSettings):
@@ -49,6 +76,11 @@ class EnvSettings(BaseSettings):
     LLM_MODEL: str = Field(..., min_length=1)
     LLM_SYNTHESIS_MODEL: str = ""
     LLM_SESSION_HEADER: str = ""
+    LLM_FALLBACK_BASE_URL: str = ""
+    LLM_FALLBACK_API_KEY: str = ""
+    LLM_FALLBACK_MODEL: str = ""
+    LLM_FALLBACK_SYNTHESIS_MODEL: str = ""
+    LLM_ALLOW_PRIVATE_HTTP: bool = False
 
     LLM_MAX_RPM: int = Field(default=30, ge=1, le=600)
     LLM_DAILY_REQUEST_BUDGET: int = Field(default=5000, ge=10)
@@ -109,17 +141,15 @@ class EnvSettings(BaseSettings):
         if self.INTEL_INGEST_TOKEN == self.INTEL_READ_TOKEN:
             raise ValueError("INTEL_INGEST_TOKEN and INTEL_READ_TOKEN must be distinct")
 
-        parsed = urlsplit(self.LLM_BASE_URL.strip())
-        if parsed.scheme.lower() != "https":
-            raise ValueError("LLM_BASE_URL must use https://")
-        if parsed.username is not None or parsed.password is not None:
-            raise ValueError("LLM_BASE_URL must not contain userinfo")
-        if not parsed.hostname:
-            raise ValueError("LLM_BASE_URL must include a hostname")
-        if _is_ip_literal(parsed.hostname):
-            raise ValueError("LLM_BASE_URL must use a hostname, not a raw IP address")
-
-        self.LLM_BASE_URL = self.LLM_BASE_URL.strip().rstrip("/")
+        private = self.LLM_ALLOW_PRIVATE_HTTP
+        self.LLM_BASE_URL = _checked_llm_url("LLM_BASE_URL", self.LLM_BASE_URL, allow_private_http=private)
+        backup = (self.LLM_FALLBACK_BASE_URL.strip(), self.LLM_FALLBACK_API_KEY.strip(), self.LLM_FALLBACK_MODEL.strip())
+        if any(backup):
+            if not all(backup) or _is_placeholder_secret(backup[1]):
+                raise ValueError(
+                    "the backup endpoint needs LLM_FALLBACK_BASE_URL, LLM_FALLBACK_API_KEY and LLM_FALLBACK_MODEL together")
+            self.LLM_FALLBACK_BASE_URL = _checked_llm_url("LLM_FALLBACK_BASE_URL", backup[0], allow_private_http=private)
+            self.LLM_FALLBACK_API_KEY, self.LLM_FALLBACK_MODEL = backup[1:]
         return self
 
     def tavily_api_keys(self) -> tuple[str, ...]:
@@ -137,6 +167,7 @@ class EnvSettings(BaseSettings):
             v
             for v in (
                 self.LLM_API_KEY,
+                self.LLM_FALLBACK_API_KEY,
                 self.TELEGRAM_BOT_TOKEN,
                 self.INTEL_INGEST_TOKEN,
                 self.INTEL_READ_TOKEN,

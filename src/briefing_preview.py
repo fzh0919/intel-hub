@@ -27,6 +27,12 @@ class PreviewDigestRepo:
     async def commit_synthesized_digest(self, **_: Any) -> int:
         return 0
 
+    async def get_weekly_review(self, _week_key: str) -> dict[str, Any] | None:
+        return None
+
+    async def save_weekly_review(self, **_: Any) -> None:
+        return None
+
 
 class PreviewStoryRepo:
     """Reads through to the real repository; stories are never written."""
