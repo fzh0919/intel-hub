@@ -29,7 +29,7 @@ One SQLite file in WAL mode with `busy_timeout`. All writes go through a single 
 
 | Table | Holds |
 | :--- | :--- |
-| `raw_items` | Original plain text and its state machine. Both `published_at_ms` (source time) and `ingested_at_ms` (arrival time), plus dedup hashes. Raw text is cleared after the retention period; the row stays. |
+| `raw_items` | Original plain text and its state machine. Both `published_at_ms` (source time) and `ingested_at_ms` (arrival time), plus dedup hashes. Raw text is cleared after the retention period (at least 90 days for entries used in an evening digest); the row stays. |
 | `intel_entries` | LLM extraction output, tagged with `model_name` and `prompt_version`, and the `digest_id` of the evening digest that used it. |
 | `intel_fts` | FTS5 full-text index over entries. |
 | `item_entities` | Normalized entities (`TICKER`, `COMPANY`, `MACRO`, `TECH`, `TOPIC`) per entry, with sentiment. |

@@ -16,7 +16,7 @@ Times are local time in `time_zone` (default `Europe/London`). The zone and each
 | Evening digest | Daily 20:00 | Reserved pool | Picks the day's stories per topic without padding quiet topics. Deep stories (`E1…En`) get facts, perspectives and community reaction, backed by up to three web searches each; remaining stories go into a short "briefs" column. Repeats of earlier issues with no newer facts are dropped, ordinary follow-ups stay one-line briefs, and same-event stories within the issue are merged. |
 | Weekly review | Sunday 21:30 | Reserved pool | What changed this week and what it means, the main storylines, a check of last week's outlook, and what to watch next, each with sources. A verdict without a source stays open. |
 | Breaking alerts | Checked every 30 seconds, except between 22:30 and 07:30 | None | Off until you turn them on in `/settings`. Sends an event of 9 points or more that two independent publishers report and that you follow or that is a headline. At most three a day. |
-| Maintenance | Daily 02:15 | None | Backs up the database, then clears raw text older than `RAW_TEXT_RETENTION_DAYS` (metadata and dedup hashes are kept). |
+| Maintenance | Daily 02:15 | None | Backs up the database, then clears raw text older than `RAW_TEXT_RETENTION_DAYS` (metadata and dedup hashes are kept; text behind an evening digest stays for at least 90 days). |
 
 If the service was down at the scheduled time, last evening's digest is still produced before the next morning brief is due, and the weekly review within 48 hours.
 
@@ -49,7 +49,7 @@ The bot only answers your own private chat (`TELEGRAM_CHAT_ID`). Most things nee
 | :--- | :--- | :--- |
 | `/today [topic]` | None | Items of the latest day with a briefing. `topic` is the key or name of a section, such as `finance`. |
 | `/follow [name]` | None | Follow a company, person, keyword or section; without a name, list what you follow. |
-| `/mute [7天\|永久] <name>` | None | Leave something out for a while. Also takes a section or a source id. |
+| `/mute [7天\|30天\|永久] <name>` | None | Leave something out for a while. Also takes a section or a source id. |
 | `/settings` | None | Everything you follow and mute, your ratings, and the switch for breaking alerts. |
 | `/find <words>` | None | Search the archive. Topic and period can be part of the words: `/find 上周 关税 finance`. |
 | `/line <item>` | None | How a story developed over earlier issues, e.g. `/line 12-18 E6`. Also a button below the item. |
@@ -124,6 +124,12 @@ To review per-source adoption rates, multi-source aggregation ratios, per-topic 
 
 ```bash
 docker compose exec intel-hub python scripts/source_stats.py --days 14
+```
+
+To see how much of the collected material reached one briefing, run the read-only funnel report:
+
+```bash
+docker compose exec intel-hub python scripts/digest_stats.py --date 2026-12-24-pm
 ```
 
 To check archive search after a change, run the evaluation script. It needs no network and no model:

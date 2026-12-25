@@ -234,7 +234,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Entity id or alias, such as NVDA"
+            "description": "Entity id, such as NVDA; case does not matter"
           },
           {
             "name": "entity_type",
@@ -414,7 +414,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Entity id or alias, such as NVDA"
+            "description": "Entity id, such as NVDA; case does not matter"
           },
           {
             "name": "entity_type",

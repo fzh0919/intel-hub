@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-12-19
+- **Changed since:** the reported memory now covers the last 14 days (at most 60 rows in the selection prompt) instead of yesterday only, and the HTML highlights are titled "30 秒速览".
 
 ## Context
 

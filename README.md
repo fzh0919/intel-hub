@@ -140,7 +140,7 @@ One evening story, **synthetic** (invented for this README), in the original Chi
 | [`docs/USAGE.md`](docs/USAGE.md) | Schedule and Telegram commands |
 | [`docs/SOURCES.md`](docs/SOURCES.md) | Choosing sources |
 | [`docs/INTERNAL_API_CONTRACT.md`](docs/INTERNAL_API_CONTRACT.md) | Internal HTTP API (`/api/v1`), with [`openapi.json`](docs/openapi.json) |
-| [`docs/adr/`](docs/adr/) | Architecture decision records |
+| [`docs/adr/`](docs/adr/README.md) | Architecture decision records, with an index |
 | [`docs/BUILD_HISTORY.md`](docs/BUILD_HISTORY.md) | How the project was built |
 | [`CHANGELOG.md`](CHANGELOG.md) · [`SECURITY.md`](SECURITY.md) · [`AGENTS.md` (v0.4.0)](https://github.com/fzh0919/intel-hub/blob/v0.4.0/AGENTS.md) | Changes, vulnerability reporting, rules for coding agents |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | How to contribute, community standards |

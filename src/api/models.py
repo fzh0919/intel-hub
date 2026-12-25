@@ -42,7 +42,7 @@ class KeyPage(Page):
 
 class IntelFilters(Query):
     topic: TopicType | None = None
-    entity: str | None = Field(default=None, description="Entity id or alias, such as NVDA")
+    entity: str | None = Field(default=None, description="Entity id, such as NVDA; case does not matter")
     entity_type: Literal["TICKER", "COMPANY", "MACRO", "TECH", "TOPIC"] | None = None
     q: str | None = Field(default=None, max_length=200, description="Keywords")
     since_ms: int | None = Field(default=None, ge=0, description="Published at or after")

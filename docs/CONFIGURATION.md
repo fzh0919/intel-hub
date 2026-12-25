@@ -127,7 +127,7 @@ Payload:
 | `INTEL_FONTS_DIR` | `assets/fonts` | Fonts prepared at image build time. |
 | `INTEL_HEARTBEAT_PATH` | `/tmp/intel_hub.heartbeat` | Written by the scheduler and read by the healthcheck. |
 | `INTEL_CONFIG_PATH` | `config.yaml` | Path to the YAML config. |
-| `RAW_TEXT_RETENTION_DAYS` | `7` | After this many days the original text of finished items is cleared; metadata and dedup hashes are kept. |
+| `RAW_TEXT_RETENTION_DAYS` | `7` | After this many days the original text of finished items is cleared; metadata and dedup hashes are kept. Text behind entries used in an evening digest is kept for at least 90 days. |
 
 ---
 
