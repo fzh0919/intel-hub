@@ -13,7 +13,6 @@ from unittest.mock import patch
 
 import httpx
 
-from src.bot.commands import BotCommands
 from src.bot.handlers import BotHandler
 from src.bot.telegram_client import TelegramClient, TelegramConflictError
 from src.collectors.base import SSRFError
@@ -21,7 +20,7 @@ from src.common.schemas import CollectedItem, SourceHealthRecord
 from src.config import EnvSettings, PipelineConfig
 from src.engine.rate_limiter import RateLimiter
 from src.pipeline.llm_client import LLMClient
-from src.scheduler import Scheduler
+from tests.helpers import make_commands, make_scheduler, tick_all
 
 
 def _make_settings(tmp_dir: Path) -> EnvSettings:
@@ -186,11 +185,16 @@ class FakeIntelAndDigestRepos:
     async def update_digest_progress(self, uk_date: str, sent_chunks: int) -> None:
         self.digests[uk_date]["sent_chunks"] = max(int(self.digests[uk_date].get("sent_chunks") or 0), sent_chunks)
 
-    async def mark_digest_sent(self, uk_date: str, sent_at_ms: int, sent_chunks: int | None = None) -> None:
+    async def mark_digest_sent(
+        self, uk_date: str, sent_at_ms: int, sent_chunks: int | None = None, doc_sent: bool | None = None
+    ) -> None:
         self.digests[uk_date]["status"] = "SENT"
         self.digests[uk_date]["telegram_sent_at_ms"] = sent_at_ms
         if sent_chunks is not None:
             self.digests[uk_date]["sent_chunks"] = sent_chunks
+
+    async def has_digest_before(self, before_ms: int) -> bool:
+        return any(int(row.get("created_at_ms") or before_ms) < before_ms for row in self.digests.values())
 
     async def get_weekly_review(self, week_key: str) -> dict[str, Any] | None:
         return self.weekly.get(week_key)
@@ -274,6 +278,11 @@ class FakeTelegram:
             if on_chunk_sent is not None:
                 await on_chunk_sent(idx + 1)
         return True
+
+    async def deliver_digest(
+        self, chat_id: int, *, chunks: list[str], start_at: int = 0, on_chunk_sent: Any = None, **_: Any
+    ) -> bool:
+        return await self.send_chunks(chat_id, chunks, start_at=start_at, on_chunk_sent=on_chunk_sent)
 
 
 class FakeOpsNotifier:
@@ -373,7 +382,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             llm = LLMClient(settings, limiter, repos, transport=httpx.MockTransport(llm_handler))
             tg = TelegramClient(settings.TELEGRAM_BOT_TOKEN, transport=httpx.MockTransport(tg_handler))
             collectors = FakeCollectorManager()
-            cmds = BotCommands(
+            cmds = make_commands(
                 collector_manager=collectors,
                 query_service=FakeQueryService(repos),
                 raw_repo=FakeRawRepo(),
@@ -383,6 +392,9 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 llm_client=llm,
                 markdown_archive=FakeArchive(Path(tmp)),
                 db=FakeDb(),
+                telegram_client=tg,
+                settings=settings,
+                now_ms_fn=lambda: int(datetime(2026, 12, 7, 20, 5, tzinfo=UTC).timestamp() * 1000),
             )
             bot = BotHandler(
                 telegram_client=tg, commands=cmds, allowed_chat_id=settings.TELEGRAM_CHAT_ID
@@ -519,7 +531,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             # Sunday 2026-12-06 21:35:00 UTC/GMT (same in UK winter)
             sunday_2135_ms = int(datetime(2026, 12, 6, 21, 35, 0, tzinfo=UTC).timestamp() * 1000)
             mono_now = 100.0
-            scheduler = Scheduler(
+            scheduler = make_scheduler(
                 collector_manager=collectors,
                 llm_client=llm,
                 intel_repo=repos,
@@ -534,7 +546,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 mono_fn=lambda: mono_now,
             )
             try:
-                await scheduler.run_tick(now_ms=sunday_2135_ms)
+                await tick_all(scheduler, sunday_2135_ms)
                 self.assertTrue(settings.INTEL_HEARTBEAT_PATH.exists())
                 self.assertEqual(len(collectors.collect_calls), 1)
                 self.assertEqual(db.maintenance_calls, [90])
@@ -544,7 +556,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertGreaterEqual(sent_after_first, 2)
 
                 # Re-running tick in same minute must NOT duplicate digest/weekly/maintenance
-                await scheduler.run_tick(now_ms=sunday_2135_ms + 30_000)
+                await tick_all(scheduler, sunday_2135_ms + 30_000)
                 self.assertEqual(len(sent_messages), sent_after_first)
                 self.assertEqual(db.maintenance_calls, [90])
 
@@ -598,12 +610,13 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             settings = _make_settings(Path(tmp))
+            mon_2005_ms = int(datetime(2026, 12, 7, 20, 5, tzinfo=UTC).timestamp() * 1000)
             repos = FakeIntelAndDigestRepos()
             limiter = RateLimiter(repos, max_rpm=60)
             llm = LLMClient(settings, limiter, repos, transport=httpx.MockTransport(llm_handler))
             tg = TelegramClient(settings.TELEGRAM_BOT_TOKEN, transport=httpx.MockTransport(tg_handler))
             web = TavilySearchClient(["tvly-k1", "tvly-k2"], monthly_limit_per_key=1000)
-            cmds = BotCommands(
+            cmds = make_commands(
                 collector_manager=FakeCollectorManager(),
                 query_service=FakeQueryService(repos),
                 raw_repo=FakeRawRepo(),
@@ -615,6 +628,9 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 db=FakeDb(),
                 web_search=web,
                 qa_web_mode="always",
+                telegram_client=tg,
+                settings=settings,
+                now_ms_fn=lambda: mon_2005_ms,
             )
             bot = BotHandler(telegram_client=tg, commands=cmds, allowed_chat_id=settings.TELEGRAM_CHAT_ID)
             try:
@@ -693,7 +709,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             tg = TelegramClient(settings.TELEGRAM_BOT_TOKEN, transport=httpx.MockTransport(tg_handler))
             mono = {"t": 100.0}
             mon_2105_ms = int(datetime(2026, 12, 7, 21, 5, 0, tzinfo=UTC).timestamp() * 1000)
-            scheduler = Scheduler(
+            scheduler = make_scheduler(
                 collector_manager=FakeCollectorManager(),
                 llm_client=llm,
                 intel_repo=repos,
@@ -708,18 +724,18 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 mono_fn=lambda: mono["t"],
             )
             try:
-                await scheduler.run_tick(now_ms=mon_2105_ms)
+                await tick_all(scheduler, mon_2105_ms)
                 first_attempts = tg_attempts["n"]
                 self.assertGreater(first_attempts, 0)
 
                 # 30s later: still inside 300s backoff window -> must NOT hammer Telegram again
                 mono["t"] += 30.0
-                await scheduler.run_tick(now_ms=mon_2105_ms + 30_000)
+                await tick_all(scheduler, mon_2105_ms + 30_000)
                 self.assertEqual(tg_attempts["n"], first_attempts)
 
                 # After 301s: backoff expired -> retries once
                 mono["t"] += 280.0
-                await scheduler.run_tick(now_ms=mon_2105_ms + 310_000)
+                await tick_all(scheduler, mon_2105_ms + 310_000)
                 self.assertGreater(tg_attempts["n"], first_attempts)
             finally:
                 await llm.close()
@@ -742,7 +758,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             }
             tg = FakeTelegram()
             tg.fail_at = {1}
-            scheduler = Scheduler(
+            scheduler = make_scheduler(
                 collector_manager=FakeCollectorManager(),
                 llm_client=None,
                 intel_repo=repos,
@@ -755,13 +771,13 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 pipeline_config=PipelineConfig(),
             )
             fixed_ms = int(datetime(2026, 12, 6, 21, 5, tzinfo=UTC).timestamp() * 1000)
-            first = await scheduler.run_daily_digest_job(now_ms=fixed_ms, uk_date="2026-12-06")
+            first = await scheduler._briefings.run_scheduled("pm", now_ms=fixed_ms, uk_date="2026-12-06")
             self.assertFalse(first["telegram_sent"])
             self.assertEqual(tg.sent, ["<b>a</b>"])
             self.assertEqual(repos.digests["2026-12-06"]["sent_chunks"], 1)
 
             tg.fail_at = set()
-            second = await scheduler.run_daily_digest_job(now_ms=fixed_ms + 60_000, uk_date="2026-12-06")
+            second = await scheduler._briefings.run_scheduled("pm", now_ms=fixed_ms + 60_000, uk_date="2026-12-06")
             self.assertTrue(second["telegram_sent"])
             self.assertEqual(tg.sent, ["<b>a</b>", "<b>b</b>", "<b>c</b>"])
             self.assertEqual(repos.digests["2026-12-06"]["status"], "SENT")
@@ -782,7 +798,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             }
             tg = FakeTelegram()
             tue_0005_ms = int(datetime(2026, 12, 8, 0, 5, tzinfo=UTC).timestamp() * 1000)
-            scheduler = Scheduler(
+            scheduler = make_scheduler(
                 collector_manager=FakeCollectorManager(),
                 llm_client=None,
                 intel_repo=repos,
@@ -795,7 +811,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 pipeline_config=PipelineConfig(),
                 now_ms_fn=lambda: tue_0005_ms,
             )
-            await scheduler.run_tick(now_ms=tue_0005_ms)
+            await tick_all(scheduler, tue_0005_ms)
             self.assertEqual(repos.digests["2026-12-07"]["status"], "SENT")
             self.assertNotIn("2026-12-08", repos.digests)
             self.assertEqual(tg.sent, ["<b>yesterday</b>"])
@@ -815,7 +831,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             }
             tg = FakeTelegram()
             mon_0005_ms = int(datetime(2026, 12, 7, 0, 5, tzinfo=UTC).timestamp() * 1000)
-            scheduler = Scheduler(
+            scheduler = make_scheduler(
                 collector_manager=FakeCollectorManager(),
                 llm_client=None,
                 intel_repo=repos,
@@ -828,7 +844,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 pipeline_config=PipelineConfig(),
                 now_ms_fn=lambda: mon_0005_ms,
             )
-            await scheduler.run_tick(now_ms=mon_0005_ms)
+            await tick_all(scheduler, mon_0005_ms)
             self.assertIsNotNone(repos.weekly["2026-W49"]["telegram_sent_at_ms"])
             self.assertEqual(tg.sent, ["<b>quiet week</b>"])
 
@@ -856,7 +872,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                     "cooldown_remaining_sec": 0,
                 }
 
-        cmds = BotCommands(
+        cmds = make_commands(
             collector_manager=None,
             query_service=None,
             raw_repo=None,
@@ -923,7 +939,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                     ],
                 }
 
-        cmds = BotCommands(
+        cmds = make_commands(
             collector_manager=None,
             query_service=ManyEntriesQueryService(),
             raw_repo=BigHealthRepo(),
@@ -957,7 +973,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             settings = _make_settings(Path(tmp))
-            scheduler = Scheduler(
+            scheduler = make_scheduler(
                 collector_manager=SlowCollector(),
                 llm_client=None,
                 intel_repo=None,
@@ -972,7 +988,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             )
             with patch("src.scheduler._COLLECTION_PHASE_TIMEOUT_SEC", 0.01):
                 with self.assertRaises(asyncio.TimeoutError):
-                    await scheduler.run_tick(now_ms=1_796_550_000_000)
+                    await tick_all(scheduler, 1_796_550_000_000)
             self.assertTrue(settings.INTEL_HEARTBEAT_PATH.exists())
 
     async def test_scheduler_heartbeats_on_each_phase_boundary(self) -> None:
@@ -981,7 +997,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             heartbeats: list[Path] = []
             repos = FakeIntelAndDigestRepos()
             mon_0005_ms = int(datetime(2026, 12, 7, 0, 5, tzinfo=UTC).timestamp() * 1000)
-            scheduler = Scheduler(
+            scheduler = make_scheduler(
                 collector_manager=FakeCollectorManager(),
                 llm_client=None,
                 intel_repo=repos,
@@ -995,10 +1011,10 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 now_ms_fn=lambda: mon_0005_ms,
                 write_heartbeat_fn=lambda path: heartbeats.append(path),
             )
-            await scheduler.run_tick(now_ms=mon_0005_ms)
-            # 1 tick start + collection(2) + morning phase(2) + daily digest(2) + weekly meta(2);
+            await tick_all(scheduler, mon_0005_ms)
+            # Two beats around each of: collection, morning, evening, weekly;
             # maintenance is not due at 00:05.
-            self.assertEqual(len(heartbeats), 9)
+            self.assertEqual(len(heartbeats), 8)
             self.assertTrue(all(path == settings.INTEL_HEARTBEAT_PATH for path in heartbeats))
 
     async def test_quota_marks_invalid_tavily_keys(self) -> None:
@@ -1033,7 +1049,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                     "total_limit": 2000,
                 }
 
-        cmds = BotCommands(
+        cmds = make_commands(
             collector_manager=None,
             query_service=None,
             raw_repo=None,
@@ -1056,7 +1072,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             repos = FakeIntelAndDigestRepos()
             repos.digests["2026-12-07-pm"] = {"uk_date": "2026-12-07-pm", "status": "SYNTHESIZED", "sent_chunks": 0}
             ops = FakeOpsNotifier()
-            scheduler = Scheduler(
+            scheduler = make_scheduler(
                 collector_manager=FakeCollectorManager(),
                 llm_client=None,
                 intel_repo=repos,
@@ -1075,21 +1091,23 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 return {"status": "empty", "uk_date": "2026-12-07-pm", "telegram_chunks": [],
                         "enrichment_stats": stats}
 
-            with patch("src.scheduler.run_daily_digest", fake_evening):
-                await scheduler.run_daily_digest_job(now_ms=1_796_550_000_000, uk_date="2026-12-07")
+            with patch("src.briefing_service.run_daily_digest", fake_evening):
+                await scheduler._briefings.run_scheduled("pm", now_ms=1_796_550_000_000, uk_date="2026-12-07")
             self.assertEqual(len(ops.sent), 1)
             self.assertIn("2/3", ops.sent[0][0])
             self.assertEqual(ops.sent[0][2], "brief_fallback_2026-12-07-pm")
 
             stats = {"brief_total": 4, "brief_fallback_total": 1}
-            with patch("src.scheduler.run_daily_digest", fake_evening):
-                await scheduler.run_daily_digest_job(now_ms=1_796_550_000_000, uk_date="2026-12-07")
+            with patch("src.briefing_service.run_daily_digest", fake_evening):
+                await scheduler._briefings.run_scheduled("pm", now_ms=1_796_550_000_000, uk_date="2026-12-07")
             self.assertEqual(len(ops.sent), 1)
 
     async def test_commands_digest_run_alerts_when_brief_fallback_over_half(self) -> None:
         repos = FakeIntelAndDigestRepos()
+        repos.digests["2026-12-07-pm"] = {"uk_date": "2026-12-07-pm", "status": "SYNTHESIZED", "sent_chunks": 0}
         ops = FakeOpsNotifier()
-        cmds = BotCommands(
+        tg = FakeTelegram()
+        cmds = make_commands(
             collector_manager=None,
             query_service=FakeQueryService(repos),
             raw_repo=None,
@@ -1100,15 +1118,18 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             markdown_archive=None,
             db=None,
             ops_notifier=ops,
+            telegram_client=tg,
+            now_ms_fn=lambda: int(datetime(2026, 12, 7, 20, 5, tzinfo=UTC).timestamp() * 1000),
         )
 
         async def fake_evening(**kwargs: Any) -> dict[str, Any]:
-            return {"status": "empty", "uk_date": f"{kwargs['uk_date']}-pm", "telegram_chunks": ["<b>PM</b>"],
+            return {"status": "empty", "uk_date": kwargs["uk_date"], "telegram_chunks": ["<b>PM</b>"],
                     "enrichment_stats": {"brief_total": 4, "brief_fallback_total": 3}}
 
-        with patch("src.bot.commands.run_daily_digest", fake_evening):
+        with patch("src.briefing_service.run_daily_digest", fake_evening):
             chunks = await cmds.dispatch("/digest run pm")
-        self.assertEqual(chunks, ["<b>PM</b>"])
+        self.assertEqual(chunks, [])
+        self.assertEqual(tg.sent, ["<b>PM</b>"])
         self.assertEqual(len(ops.sent), 1)
         self.assertIn("3/4", ops.sent[0][0])
 

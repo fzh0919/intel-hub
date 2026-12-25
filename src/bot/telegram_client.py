@@ -15,6 +15,17 @@ from src.redaction import redact_text
 
 logger = logging.getLogger(__name__)
 
+_MAX_RATE_LIMIT_RETRIES = 2
+_MAX_RATE_LIMIT_WAIT_SEC = 60.0
+
+
+def _retry_after_sec(resp: httpx.Response) -> float:
+    """Read parameters.retry_after from a 429 body; fall back to a short pause."""
+    try:
+        return max(0.0, float(resp.json()["parameters"]["retry_after"]))
+    except (ValueError, KeyError, TypeError):
+        return 3.0
+
 
 class TelegramConflictError(RuntimeError):
     """Raised on HTTP 409 when another polling consumer holds the bot token."""
@@ -30,11 +41,13 @@ class TelegramClient:
         secrets: Iterable[str] = (),
         transport: httpx.AsyncBaseTransport | None = None,
         poll_timeout_sec: int = 30,
+        sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._token = bot_token.strip()
         self._base_url = f"https://api.telegram.org/bot{self._token}"
         self._secrets = tuple({*secrets, self._token})
         self._poll_timeout = max(1, int(poll_timeout_sec))
+        self._sleep_fn = sleep_fn
         self._client = httpx.AsyncClient(
             timeout=float(self._poll_timeout + 15),
             follow_redirects=False,
@@ -78,6 +91,48 @@ class TelegramClient:
         result = payload.get("result")
         return result if isinstance(result, list) else []
 
+    async def _call(self, method: str, **request: Any) -> httpx.Response | None:
+        """POST one Bot API method, waiting out rate limits; None means the transport failed."""
+        for attempt in range(_MAX_RATE_LIMIT_RETRIES + 1):
+            try:
+                resp = await self._client.post(f"{self._base_url}/{method}", **request)
+            except httpx.HTTPError as exc:
+                logger.warning("Telegram %s transport error: %s", method, redact_text(str(exc), self._secrets))
+                return None
+            if resp.status_code != 429 or attempt == _MAX_RATE_LIMIT_RETRIES:
+                return resp
+            wait_sec = _retry_after_sec(resp)
+            if wait_sec > _MAX_RATE_LIMIT_WAIT_SEC:
+                return resp
+            logger.warning("Telegram %s rate limited; retrying in %.0fs", method, wait_sec)
+            await self._sleep_fn(wait_sec)
+        return None
+
+    def _log_rejection(self, method: str, resp: httpx.Response) -> None:
+        logger.warning(
+            "Telegram %s error (%s): %s", method, resp.status_code, redact_text(resp.text[:300], self._secrets))
+
+    async def send_status(self, chat_id: int, text: str) -> int | None:
+        """Send a short plain-text notice and return its message id, or None on failure."""
+        resp = await self._call("sendMessage", json={"chat_id": chat_id, "text": text})
+        if resp is None:
+            return None
+        if resp.status_code >= 400:
+            self._log_rejection("sendMessage", resp)
+            return None
+        message_id = (resp.json().get("result") or {}).get("message_id")
+        return message_id if isinstance(message_id, int) else None
+
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        """Remove one of the bot's own notices; a leftover notice is harmless."""
+        resp = await self._call("deleteMessage", json={"chat_id": chat_id, "message_id": message_id})
+        if resp is not None and resp.status_code >= 400:
+            self._log_rejection("deleteMessage", resp)
+
+    async def send_typing(self, chat_id: int) -> None:
+        """Show the typing indicator; Telegram clears it by itself after a few seconds."""
+        await self._call("sendChatAction", json={"chat_id": chat_id, "action": "typing"})
+
     async def _post_single_message(
         self,
         chat_id: int,
@@ -94,10 +149,8 @@ class TelegramClient:
         if parse_mode:
             body["parse_mode"] = parse_mode
 
-        try:
-            resp = await self._client.post(f"{self._base_url}/sendMessage", json=body)
-        except httpx.HTTPError as exc:
-            logger.warning("Telegram sendMessage transport error: %s", redact_text(str(exc), self._secrets))
+        resp = await self._call("sendMessage", json=body)
+        if resp is None:
             return False
 
         if resp.status_code == 400 and parse_mode == "HTML":
@@ -108,11 +161,7 @@ class TelegramClient:
             )
 
         if resp.status_code >= 400:
-            logger.warning(
-                "Telegram sendMessage error (%s): %s",
-                resp.status_code,
-                redact_text(resp.text[:300], self._secrets),
-            )
+            self._log_rejection("sendMessage", resp)
             return False
         return True
 
@@ -130,13 +179,12 @@ class TelegramClient:
             chunks = split_telegram_html(paragraphs or [text], max_chars=3800)
         else:
             chunks = [text]
-        all_ok = True
         for chunk in chunks:
-            ok = await self._post_single_message(
+            if not await self._post_single_message(
                 chat_id, chunk, parse_mode=parse_mode, disable_web_page_preview=disable_web_page_preview
-            )
-            all_ok = all_ok and ok
-        return all_ok
+            ):
+                return False  # sending the rest would leave a gap in the middle of the text
+        return True
 
     async def send_chunks(
         self,
@@ -172,11 +220,8 @@ class TelegramClient:
             if parse_mode:
                 data["parse_mode"] = parse_mode
         files = {"document": (filename, content, "text/html; charset=utf-8")}
-        try:
-            resp = await self._client.post(
-                f"{self._base_url}/sendDocument", data=data, files=files)
-        except httpx.HTTPError as exc:
-            logger.warning("Telegram sendDocument transport error: %s", redact_text(str(exc), self._secrets))
+        resp = await self._call("sendDocument", data=data, files=files)
+        if resp is None:
             return False
         if resp.status_code == 400 and parse_mode == "HTML" and caption:
             logger.warning("Telegram HTML caption rejected (400), retrying plain text")
@@ -184,11 +229,7 @@ class TelegramClient:
                 chat_id, filename, content,
                 caption=strip_html_tags(caption)[:1024], parse_mode=None)
         if resp.status_code >= 400:
-            logger.warning(
-                "Telegram sendDocument error (%s): %s",
-                resp.status_code,
-                redact_text(resp.text[:300], self._secrets),
-            )
+            self._log_rejection("sendDocument", resp)
             return False
         return True
 

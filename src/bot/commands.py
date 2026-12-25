@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
 import html
 import logging
 import re
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from src.briefing_service import BriefingService, Edition
 from src.collectors.base import FetchError, SSRFError
 from src.common.schemas import TOPIC_FALLBACK, VALID_TOPICS, TopicType
 from src.common.time_utils import ms_to_iso_uk, ms_to_uk_date, now_utc_ms
-from src.config import PipelineConfig
-from src.pipeline.digest_synthesizer import format_html_link, run_daily_digest, safe_http_url, split_telegram_html
-from src.pipeline.morning_digest import run_morning_brief
+from src.pipeline.digest_synthesizer import format_html_link, safe_http_url, split_telegram_html
 from src.pipeline.qa_agent import answer_question
-from src.ops_notifier import alert_brief_fallback
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +31,7 @@ def _coerce_topic(raw: str | None) -> TopicType:
     return TOPIC_FALLBACK
 
 
-def _edition_token(raw: str) -> str | None:
+def _edition_token(raw: str) -> Edition | None:
     if raw in {"am", "morning"}:
         return "am"
     if raw in {"pm", "evening"}:
@@ -45,17 +41,11 @@ def _edition_token(raw: str) -> str | None:
 
 @dataclass(slots=True)
 class CommandPlan:
-    """Outbound message chunks plus optional delivery progress/success callbacks."""
+    """Outbound message chunks plus an optional HTML attachment."""
 
     chunks: list[str]
-    on_sent: Callable[[], Awaitable[None]] | None = None
-    start_at: int = 0
-    on_chunk_sent: Callable[[int], Awaitable[None]] | None = None
-    hold_lock: asyncio.Lock | None = None
     html_path: str | None = None
     doc_filename: str = ""
-    doc_already_sent: bool = False
-    on_doc_sent: Callable[[], Awaitable[None]] | None = None
 
 
 class BotCommands:
@@ -67,50 +57,42 @@ class BotCommands:
         collector_manager: Any,
         query_service: Any,
         raw_repo: Any,
-        intel_repo: Any,
         digest_repo: Any,
         rate_limiter: Any,
         llm_client: Any,
-        markdown_archive: Any,
         db: Any,
-        digest_min_score: int = 6,
+        briefings: BriefingService | None = None,
         web_search: Any = None,
         qa_web_mode: str = "always",
-        story_repo: Any | None = None,
-        pipeline_config: Any | None = None,
-        digest_lock: asyncio.Lock | None = None,
-        digest_excluded_source_ids: tuple[str, ...] = (),
-        fonts_dir: Path | None = None,
-        ops_notifier: Any | None = None,
     ) -> None:
         self._collector_manager = collector_manager
         self._query_service = query_service
         self._raw_repo = raw_repo
-        self._intel_repo = intel_repo
         self._digest_repo = digest_repo
         self._rate_limiter = rate_limiter
         self._llm_client = llm_client
-        self._markdown_archive = markdown_archive
         self._db = db
-        self._digest_min_score = digest_min_score
+        self._briefings = briefings
         self._web_search = web_search
         self._qa_web_mode = qa_web_mode
-        self._story_repo = story_repo
-        self._pipeline_config = pipeline_config or PipelineConfig()
-        self._digest_lock = digest_lock or asyncio.Lock()
-        self._digest_excluded_source_ids = tuple(digest_excluded_source_ids)
-        self._fonts_dir = fonts_dir
-        self._ops = ops_notifier
 
     async def dispatch(self, raw_text: str) -> list[str]:
         """Route command or bare URL to handler and return HTML-escaped message chunks."""
-        plan = await self.dispatch_with_hook(raw_text)
-        if plan.hold_lock is not None and plan.hold_lock.locked():
-            plan.hold_lock.release()
-        return plan.chunks
+        return (await self.dispatch_plan(raw_text)).chunks
 
-    async def dispatch_with_hook(self, raw_text: str) -> CommandPlan:
-        """Route command and return chunks plus optional post-send/progress callbacks."""
+    @staticmethod
+    def is_slow(raw_text: str) -> bool:
+        """True for requests that call a model or fetch a page and therefore must not block others."""
+        words = raw_text.strip().lower().split()
+        if not words:
+            return False
+        cmd = words[0].split("@", 1)[0]
+        return bool(
+            _URL_PREFIX_RE.match(words[0]) or cmd in {"/ask", "/add"} or (cmd == "/digest" and words[1:2] == ["run"])
+        )
+
+    async def dispatch_plan(self, raw_text: str) -> CommandPlan:
+        """Route command and return chunks plus an optional document."""
         text = raw_text.strip()
         if not text:
             return CommandPlan([self._help_text()])
@@ -161,7 +143,8 @@ class BotCommands:
             "本地档案与实时联网问答，支持早晚报条目追问\n"
             "• <code>/digest</code> · <code>/digest am|pm</code> · <code>/digest text [am|pm]</code> · "
             "<code>/digest &lt;headlines|politics|finance|tech_ai&gt;</code>：最新简报、纯文本存档或主题过滤\n"
-            "• <code>/digest run [am|pm]</code>：手动触发早报（07:15）或晚报（20:00）\n"
+            "• <code>/digest run [am|pm]</code>：现在就要一份；未到点时是预览，不影响定时简报\n"
+            "• <code>/cancel</code>：停止正在进行的提问或抓取\n"
             "• <code>/entity &lt;id&gt; [days]</code> · <code>/sources</code> · <code>/quota</code> · <code>/status</code>："
             "实体时间线与系统状态"
         )
@@ -235,74 +218,20 @@ class BotCommands:
         unsent = getattr(self._digest_repo, "get_latest_unsent_digest", None)
         return await unsent(suffix) if unsent is not None else None
 
-    async def _run_digest_edition(self, edition: str) -> CommandPlan:
-        suffix = f"-{edition}"
-        await self._digest_lock.acquire()
-        try:
-            pending = await self._digest_repo.get_latest_unsent_digest(suffix)
-            target = str(pending["uk_date"]) if pending else ms_to_uk_date(now_utc_ms())
-            common = dict(llm_client=self._llm_client, intel_repo=self._intel_repo, digest_repo=self._digest_repo,
-                          markdown_archive=self._markdown_archive, story_repo=self._story_repo,
-                          web_search=self._web_search, digest_min_score=self._digest_min_score, uk_date=target,
-                          html_briefing_enabled=self._pipeline_config.html_briefing_enabled,
-                          html_embed_fonts=self._pipeline_config.html_embed_fonts, html_bilingual_enabled=self._pipeline_config.html_bilingual_enabled,
-                          fonts_dir=self._fonts_dir, raw_repo=self._raw_repo)
-            if edition == "am":
-                res = await run_morning_brief(**common, window_hours=self._pipeline_config.morning_window_hours,
-                                              tavily_budget=self._pipeline_config.morning_tavily_budget,
-                                              max_total_stories=self._pipeline_config.morning_max_total_stories,
-                                              exclude_source_ids=self._digest_excluded_source_ids)
-            else:
-                res = await run_daily_digest(**common, tavily_budget=self._pipeline_config.evening_tavily_budget,
-                                             html_evening_images_enabled=self._pipeline_config.html_evening_images_enabled,
-                                             html_evening_max_photos=self._pipeline_config.html_evening_max_photos,
-                                             min_per_topic=self._pipeline_config.evening_stories_per_topic_min,
-                                             max_per_topic=self._pipeline_config.evening_stories_per_topic_max,
-                                             max_total_stories=self._pipeline_config.evening_max_total_stories, brief_max_per_topic=self._pipeline_config.evening_brief_per_topic_max, deep_max_total=self._pipeline_config.evening_deep_max_total,
-                                             candidate_max_age_hours=self._pipeline_config.evening_candidate_max_age_hours,
-                                             concurrency=self._pipeline_config.evening_concurrency,
-                                             candidate_pool_per_topic=self._pipeline_config.evening_candidate_pool_per_topic, source_soft_cap=self._pipeline_config.evening_source_soft_cap,
-                                             exclude_source_ids=self._digest_excluded_source_ids)
-        except BaseException:
-            self._digest_lock.release()
-            raise
-        if edition == "pm":
-            await alert_brief_fallback(self._ops, res)
-        elif res.get("planner_fallback") and self._ops is not None:
-            await self._ops.send(
-                f"Morning brief {res.get('uk_date')} planner fallback: deterministic plan used",
-                severity="WARN",
-                alert_key=f"morning_plan_fallback_{res.get('uk_date')}",
-            )
-        chunks = res.get("telegram_chunks") or []
-        html_path = res.get("html_archive_path")
-        if res.get("status") in {"synthesized", "synthesized_pending_send", "empty"} and (chunks or html_path):
-            uk_date = str(res["uk_date"])
-
-            async def _mark_chunk(sent_count: int) -> None:
-                await self._digest_repo.update_digest_progress(uk_date, sent_count)
-
-            async def _mark_doc() -> None:
-                await self._digest_repo.mark_digest_doc_sent(uk_date)
-
-            async def _mark_sent() -> None:
-                if html_path:
-                    await self._digest_repo.mark_digest_sent(
-                        uk_date, now_utc_ms(), len(chunks), doc_sent=True)
-                else:
-                    await self._digest_repo.mark_digest_sent(uk_date, now_utc_ms(), len(chunks))
-
-            return CommandPlan(chunks, _mark_sent,
-                               start_at=min(int(res.get("sent_chunks") or 0), len(chunks)),
-                               on_chunk_sent=_mark_chunk, hold_lock=self._digest_lock,
-                               html_path=html_path, doc_filename=f"intel-hub-{uk_date}.html",
-                               doc_already_sent=bool(res.get("telegram_doc_sent")),
-                               on_doc_sent=_mark_doc if html_path else None)
-        self._digest_lock.release()
+    async def _run_digest_edition(self, edition: Edition) -> CommandPlan:
+        """Produce a briefing now; the service delivers it, so only the outcome is reported here."""
+        if self._briefings is None:
+            return CommandPlan(["当前实例未启用简报服务。"])
+        if self._briefings.busy:
+            return CommandPlan(["已有一份简报正在生成，完成后会自动发给你。"])
+        res = await self._briefings.run_manual(edition)
+        if res.get("telegram_sent") is False:
+            hint = "请稍后重新运行。" if res.get("preview") else "系统会自动重试发送。"
+            return CommandPlan([f"⚠️ 简报已生成，但发送失败。{hint}"])
         if res.get("status") == "already_sent":
-            latest = await self._query_service.get_latest_digest(str(res["uk_date"]))
-            return self._saved_digest_plan(latest, topic_filter=None)
-        return CommandPlan(["今日日报暂未生成内容。"])
+            return self._saved_digest_plan(
+                await self._query_service.get_latest_digest(str(res["uk_date"])), topic_filter=None)
+        return CommandPlan([])
 
     @staticmethod
     def _existing_html_path(digest: dict[str, Any] | None) -> str | None:
@@ -323,8 +252,7 @@ class BotCommands:
             f"<b>Intel Hub 日报存档 · {html.escape(uk_date)}</b>\n"
             "<i>📎 完整排版与图表见下方离线网页附件 · 发送 /digest text 查看纯文本</i>")
         return CommandPlan(
-            [header], html_path=html_path, doc_filename=f"intel-hub-{uk_date}.html",
-            doc_already_sent=False)
+            [header], html_path=html_path, doc_filename=f"intel-hub-{uk_date}.html")
 
     def _render_saved_digest(self, digest: dict[str, Any] | None, *, topic_filter: str | None) -> list[str]:
         if not digest:

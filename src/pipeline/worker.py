@@ -56,6 +56,7 @@ class BackgroundWorker:
         now_ms_fn: Callable[[], int] = now_utc_ms,
         secrets: tuple[str, ...] = (),
         on_ops_alert: Callable[[str, str], Awaitable[None]] | None = None,
+        on_alive: Callable[[], None] | None = None,
     ) -> None:
         self._raw_repo = raw_repo
         self._intel_repo = intel_repo
@@ -73,6 +74,7 @@ class BackgroundWorker:
         self._now_ms_fn = now_ms_fn
         self._secrets = secrets
         self._on_ops_alert = on_ops_alert
+        self._on_alive = on_alive or (lambda: None)
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
@@ -118,6 +120,7 @@ class BackgroundWorker:
         processed = 0
         triaged_rows = await self._raw_repo.fetch_triaged_for_extract(limit=limit)
         for row in triaged_rows:
+            self._on_alive()
             if self._stop_event.is_set():
                 return processed, True
             raw_id = int(row["id"])
@@ -153,6 +156,7 @@ class BackgroundWorker:
         processed = 0
         pending_rows = await self._raw_repo.fetch_pending_for_triage(limit=limit)
         for row in pending_rows:
+            self._on_alive()
             if self._stop_event.is_set():
                 return processed, True
             raw_id = int(row["id"])
@@ -187,6 +191,7 @@ class BackgroundWorker:
 
     async def _loop(self) -> None:
         while not self._stop_event.is_set():
+            self._on_alive()
             try:
                 await self.run_once()
             except asyncio.CancelledError:

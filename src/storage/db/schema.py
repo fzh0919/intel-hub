@@ -1,4 +1,4 @@
-"""Idempotent 9-table SQLite WAL + FTS5 schema and safe column migrations (L1)."""
+"""Idempotent SQLite WAL + FTS5 schema and safe column migrations (L1)."""
 
 from __future__ import annotations
 
@@ -242,6 +242,22 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     CREATE INDEX IF NOT EXISTS idx_llm_usage_uk_date
     ON llm_usage_logs(uk_date, stage);
     """,
+    """
+    CREATE TABLE IF NOT EXISTS app_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS http_validators (
+        source_id TEXT PRIMARY KEY,
+        url TEXT NOT NULL,
+        etag TEXT,
+        last_modified TEXT,
+        updated_at_ms INTEGER NOT NULL
+    );
+    """,
 )
 
 _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -281,7 +297,7 @@ _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
 
 
 def apply_schema(conn: sqlite3.Connection) -> None:
-    """Create all 8 tables, indexes, FTS5 virtual table, and sync triggers idempotently."""
+    """Create all tables, indexes, FTS5 virtual table, and sync triggers idempotently."""
     for stmt in _DDL_STATEMENTS:
         conn.execute(stmt)
     ensure_intel_unique_index(conn)

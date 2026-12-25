@@ -40,6 +40,17 @@ def ms_to_uk_week_key(ms: int) -> str:
     return f"{iso_year}-W{iso_week:02d}"
 
 
+def uk_local_ms(uk_date: str, hour: int, minute: int) -> int:
+    """Return UTC epoch ms for a wall-clock time on a Europe/London calendar day."""
+    local = datetime.fromisoformat(uk_date).replace(hour=hour, minute=minute, tzinfo=UK_TZ)
+    return int(local.timestamp() * 1000)
+
+
+def shift_uk_date(uk_date: str, days: int) -> str:
+    """Return the YYYY-MM-DD calendar day that is ``days`` away from ``uk_date``."""
+    return (datetime.fromisoformat(uk_date) + timedelta(days=days)).strftime("%Y-%m-%d")
+
+
 def ms_to_utc_month(ms: int) -> str:
     """Format UTC epoch milliseconds as YYYY-MM in UTC."""
     return ms_to_utc_dt(ms).strftime("%Y-%m")

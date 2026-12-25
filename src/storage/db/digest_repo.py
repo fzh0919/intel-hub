@@ -174,6 +174,14 @@ class DigestRepo:
             row = conn.execute(sql, params).fetchone()
         return dict(row) if row else None
 
+    async def has_digest_before(self, before_ms: int) -> bool:
+        """Return True when any briefing was produced before before_ms (i.e. not a fresh install)."""
+        async with self.db.read_conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM digest_runs WHERE created_at_ms < ? LIMIT 1", (int(before_ms),)
+            ).fetchone()
+        return row is not None
+
     async def mark_digest_failed(self, uk_date: str) -> None:
         """Mark digest_runs row FAILED when delivery or synthesis fails permanently."""
         async with self.db.write_tx() as conn:

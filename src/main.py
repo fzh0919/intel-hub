@@ -14,6 +14,7 @@ from src.api.app import ApiServer, build_api_app
 from src.bot.commands import BotCommands
 from src.bot.handlers import BotHandler
 from src.bot.telegram_client import TelegramClient
+from src.briefing_service import BriefingService
 from src.collectors.manager import CollectorManager
 from src.common.time_utils import ms_to_iso_uk, now_utc_ms
 from src.config import AppConfig, EnvSettings, load_app_config, load_settings
@@ -21,23 +22,27 @@ from src.engine.dedup import DedupService
 from src.engine.entity_normalizer import EntityNormalizer
 from src.engine.query_service import QueryService
 from src.engine.rate_limiter import RateLimiter
-from src.healthcheck import write_heartbeat
+from src.liveness import Liveness
 from src.ops_notifier import OpsNotifier
 from src.pipeline.llm_client import LLMClient
 from src.pipeline.web_search import TavilySearchClient
 from src.pipeline.worker import BackgroundWorker
 from src.redaction import redact_text
-from src.scheduler import Scheduler
+from src.scheduler import COMPONENTS as SCHEDULER_COMPONENTS, Scheduler
 from src.storage.db.core import IntelDatabase
 from src.storage.db.digest_repo import DigestRepo
 from src.storage.db.entity_repo import EntityRepo
 from src.storage.db.intel_repo import IntelRepo
 from src.storage.db.raw_repo import RawRepo
+from src.storage.db.state_repo import StateRepo
 from src.storage.db.story_repo import StoryRepo
 from src.storage.markdown_archive import MarkdownArchive
 from src.version import __version__
 
 logger = logging.getLogger(__name__)
+
+_LOOP_MAX_SILENCE_SEC = 180.0
+_WORKER_MAX_SILENCE_SEC = 1800.0  # one long article may take several slow model calls with retries
 
 
 class SecretRedactingFilter(logging.Filter):
@@ -81,6 +86,7 @@ class IntelHubApp:
         self.app_config = app_config
         self.no_bot = no_bot
         self._started_mono = time.monotonic()
+        self.liveness = Liveness(settings.INTEL_HEARTBEAT_PATH)
         secrets = settings.secret_values()
 
         self._init_storage_and_engine(settings, app_config)
@@ -94,6 +100,7 @@ class IntelHubApp:
         self.entity_repo = EntityRepo(self.db)
         self.digest_repo = DigestRepo(self.db)
         self.story_repo = StoryRepo(self.db)
+        self.state_repo = StateRepo(self.db)
         self.markdown_archive = MarkdownArchive(settings.INTEL_ARCHIVE_DIR)
 
         alias_lookup = app_config.build_alias_lookup()
@@ -163,28 +170,49 @@ class IntelHubApp:
             peak_windows_utc=app_config.pipeline.llm_peak_windows_utc,
             secrets=secrets,
             on_ops_alert=_worker_alert,
+            on_alive=lambda: self.liveness.beat("worker"),
         )
 
-    def _build_commands(self, app_config: AppConfig, digest_lock: asyncio.Lock) -> BotCommands:
-        return BotCommands(
+    def _build_briefings(self, settings: EnvSettings, app_config: AppConfig) -> BriefingService:
+        return BriefingService(
+            llm_client=self.llm_client,
+            intel_repo=self.intel_repo,
+            digest_repo=self.digest_repo,
+            markdown_archive=self.markdown_archive,
+            telegram_client=self.telegram_client,
+            ops_notifier=self.ops_notifier,
+            settings=settings,
+            pipeline_config=app_config.pipeline,
+            digest_min_score=app_config.pipeline.digest_min_score,
+            story_repo=self.story_repo,
+            web_search=self.web_search,
+            raw_repo=self.raw_repo,
+            excluded_source_ids=app_config.digest_excluded_source_ids(),
+            on_progress=lambda: self.liveness.beat("briefing"),
+        )
+
+    def _build_bot(self, settings: EnvSettings, app_config: AppConfig, secrets: tuple[str, ...]) -> BotHandler:
+        commands = BotCommands(
             collector_manager=self.collector_manager,
             query_service=self.query_service,
             raw_repo=self.raw_repo,
-            intel_repo=self.intel_repo,
             digest_repo=self.digest_repo,
             rate_limiter=self.rate_limiter,
             llm_client=self.llm_client,
-            markdown_archive=self.markdown_archive,
             db=self.db,
-            digest_min_score=app_config.pipeline.digest_min_score,
+            briefings=self.briefings,
             web_search=self.web_search,
             qa_web_mode=app_config.pipeline.qa_web_mode,
-            story_repo=self.story_repo,
-            pipeline_config=app_config.pipeline,
-            digest_lock=digest_lock,
-            digest_excluded_source_ids=app_config.digest_excluded_source_ids(),
-            fonts_dir=self.settings.INTEL_FONTS_DIR,
+        )
+        assert self.telegram_client is not None
+        return BotHandler(
+            telegram_client=self.telegram_client,
+            commands=commands,
+            allowed_chat_id=settings.TELEGRAM_CHAT_ID,
             ops_notifier=self.ops_notifier,
+            secrets=secrets,
+            state=self.state_repo,
+            on_alive=lambda: self.liveness.beat("bot"),
         )
 
     def _init_surface(
@@ -196,37 +224,18 @@ class IntelHubApp:
         no_bot: bool,
         api_port_override: int | None,
     ) -> None:
-        self.telegram_client: TelegramClient | None = None
-        self.bot_handler: BotHandler | None = None
-        digest_lock = asyncio.Lock()
-        if not no_bot:
-            self.telegram_client = TelegramClient(settings.TELEGRAM_BOT_TOKEN, secrets=secrets)
-            commands = self._build_commands(app_config, digest_lock)
-            self.bot_handler = BotHandler(
-                telegram_client=self.telegram_client,
-                commands=commands,
-                allowed_chat_id=settings.TELEGRAM_CHAT_ID,
-                ops_notifier=self.ops_notifier,
-                secrets=secrets,
-            )
-
+        self.telegram_client = None if no_bot else TelegramClient(settings.TELEGRAM_BOT_TOKEN, secrets=secrets)
+        self.briefings = self._build_briefings(settings, app_config)
+        self.bot_handler = None if no_bot else self._build_bot(settings, app_config, secrets)
         self.scheduler = Scheduler(
+            briefings=self.briefings,
             collector_manager=self.collector_manager,
-            llm_client=self.llm_client,
-            intel_repo=self.intel_repo,
             digest_repo=self.digest_repo,
-            markdown_archive=self.markdown_archive,
             db=self.db,
-            telegram_client=self.telegram_client,
             ops_notifier=self.ops_notifier,
             settings=settings,
             pipeline_config=app_config.pipeline,
-            digest_min_score=app_config.pipeline.digest_min_score,
-            story_repo=self.story_repo,
-            web_search=self.web_search,
-            raw_repo=self.raw_repo,
-            digest_lock=digest_lock,
-            digest_excluded_source_ids=app_config.digest_excluded_source_ids(),
+            beat_fn=self.liveness.beat,
         )
         api_app = build_api_app(
             ingest_token=settings.INTEL_INGEST_TOKEN,
@@ -246,11 +255,14 @@ class IntelHubApp:
         """Initialize DB and start HTTP API, worker, scheduler, and optional Telegram bot."""
         await self.db.init()
         await self.api_server.start()
+        self.liveness.register("worker", max_silence_sec=_WORKER_MAX_SILENCE_SEC)
         self.worker.start()
+        for component in SCHEDULER_COMPONENTS:
+            self.liveness.register(component, max_silence_sec=_LOOP_MAX_SILENCE_SEC)
         self.scheduler.start()
         if self.bot_handler is not None:
+            self.liveness.register("bot", max_silence_sec=_LOOP_MAX_SILENCE_SEC)
             self.bot_handler.start()
-        write_heartbeat(self.settings.INTEL_HEARTBEAT_PATH)
         enabled_sources = sum(1 for s in self.app_config.sources if s.enabled)
         started_uk = ms_to_iso_uk(now_utc_ms())
         await self.ops_notifier.send(

@@ -15,8 +15,10 @@ from src.bot.commands import BotCommands
 from src.common.schemas import CollectedItem, QaAnswerResult
 from src.config import AppConfig, EnvSettings, PipelineConfig
 from src.main import IntelHubApp
-from src.scheduler import _SYNTHESIS_PHASE_TIMEOUT_SEC, Scheduler
+from src.briefing_service import SYNTHESIS_TIMEOUT_SEC
+from src.scheduler import Scheduler
 from src.storage.db.story_repo import StoryRepo
+from tests.helpers import make_commands, make_scheduler, tick_all
 
 MON_0715_MS = int(datetime(2026, 12, 7, 7, 15, tzinfo=UTC).timestamp() * 1000)
 MON_2005_MS = int(datetime(2026, 12, 7, 20, 5, tzinfo=UTC).timestamp() * 1000)
@@ -66,7 +68,9 @@ class FakeDigestRepo:
         row = self.digests.setdefault(uk_date, {"uk_date": uk_date, "status": "SYNTHESIZED"})
         row["sent_chunks"] = max(int(row.get("sent_chunks") or 0), sent_chunks)
 
-    async def mark_digest_sent(self, uk_date: str, sent_at_ms: int, sent_chunks: int | None = None) -> None:
+    async def mark_digest_sent(
+        self, uk_date: str, sent_at_ms: int, sent_chunks: int | None = None, doc_sent: bool | None = None
+    ) -> None:
         row = self.digests.setdefault(uk_date, {"uk_date": uk_date, "status": "SYNTHESIZED"})
         row["status"] = "SENT"
         row["telegram_sent_at_ms"] = sent_at_ms
@@ -79,6 +83,9 @@ class FakeDigestRepo:
     async def list_recent_digests(self, since_uk_date: str, limit: int = 7) -> list[dict[str, Any]]:
         rows = [row for row in self.digests.values() if str(row["uk_date"]) >= since_uk_date]
         return sorted(rows, key=lambda row: str(row["uk_date"]), reverse=True)[:limit]
+
+    async def has_digest_before(self, before_ms: int) -> bool:
+        return any(int(row.get("created_at_ms") or before_ms) < before_ms for row in self.digests.values())
 
     async def get_weekly_review(self, week_key: str) -> dict[str, Any] | None:
         return self.weekly.get(week_key)
@@ -144,6 +151,11 @@ class FakeTelegram:
             if on_chunk_sent is not None:
                 await on_chunk_sent(idx + 1)
         return True
+
+    async def deliver_digest(
+        self, chat_id: int, *, chunks: list[str], start_at: int = 0, on_chunk_sent: Any = None, **_: Any
+    ) -> bool:
+        return await self.send_chunks(chat_id, chunks, start_at=start_at, on_chunk_sent=on_chunk_sent)
 
 
 class FakeQueryService:
@@ -220,7 +232,7 @@ def _scheduler(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("ok", encoding="utf-8")
 
-    return Scheduler(
+    return make_scheduler(
         collector_manager=FakeCollectorManager(),
         llm_client=None,
         intel_repo=repo,
@@ -269,11 +281,11 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
                 tmp_path, repo, tg=None, story_repo=story_sentinel, web_search=web_sentinel, heartbeat_calls=heartbeats
             )
             with (
-                patch("src.scheduler.run_morning_brief", fake_morning),
-                patch("src.scheduler.run_daily_digest", fake_evening),
-                patch("src.scheduler.run_weekly_meta", fake_weekly),
+                patch("src.briefing_service.run_morning_brief", fake_morning),
+                patch("src.briefing_service.run_daily_digest", fake_evening),
+                patch("src.briefing_service.run_weekly_meta", fake_weekly),
             ):
-                await scheduler.run_tick(now_ms=MON_0715_MS)
+                await tick_all(scheduler, MON_0715_MS)
 
             self.assertEqual(len(morning_calls), 1)
             kwargs = morning_calls[0]
@@ -322,11 +334,11 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
                 tmp_path, repo, tg=None, story_repo=object(), web_search=object(), heartbeat_calls=heartbeats
             )
             with (
-                patch("src.scheduler.run_morning_brief", fake_morning),
-                patch("src.scheduler.run_daily_digest", fake_evening),
-                patch("src.scheduler.run_weekly_meta", fake_weekly),
+                patch("src.briefing_service.run_morning_brief", fake_morning),
+                patch("src.briefing_service.run_daily_digest", fake_evening),
+                patch("src.briefing_service.run_weekly_meta", fake_weekly),
             ):
-                await scheduler.run_tick(now_ms=MON_2005_MS)
+                await tick_all(scheduler, MON_2005_MS)
 
             self.assertEqual(morning_calls, [])
             self.assertEqual(len(evening_calls), 1)
@@ -378,11 +390,11 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
                 tmp_path, repo, tg=tg, story_repo=object(), web_search=object(), heartbeat_calls=heartbeats
             )
             with (
-                patch("src.scheduler.run_morning_brief", fake_morning),
-                patch("src.scheduler.run_daily_digest", fake_evening),
-                patch("src.scheduler.run_weekly_meta", fake_weekly),
+                patch("src.briefing_service.run_morning_brief", fake_morning),
+                patch("src.briefing_service.run_daily_digest", fake_evening),
+                patch("src.briefing_service.run_weekly_meta", fake_weekly),
             ):
-                await scheduler.run_tick(now_ms=MON_2005_MS)
+                await tick_all(scheduler, MON_2005_MS)
 
             self.assertEqual(len(morning_calls), 1)
             self.assertEqual(morning_calls[0]["uk_date"], "2026-12-07-am")
@@ -419,11 +431,11 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
                 tmp_path, repo, tg=None, story_repo=story_sentinel, web_search=object(), heartbeat_calls=heartbeats
             )
             with (
-                patch("src.scheduler.run_morning_brief", fake_morning),
-                patch("src.scheduler.run_daily_digest", fake_evening),
-                patch("src.scheduler.run_weekly_meta", fake_weekly),
+                patch("src.briefing_service.run_morning_brief", fake_morning),
+                patch("src.briefing_service.run_daily_digest", fake_evening),
+                patch("src.briefing_service.run_weekly_meta", fake_weekly),
             ):
-                await scheduler.run_tick(now_ms=SUN_2130_MS)
+                await tick_all(scheduler, SUN_2130_MS)
 
             self.assertEqual(len(weekly_calls), 1)
             self.assertIs(weekly_calls[0]["story_repo"], story_sentinel)
@@ -457,11 +469,11 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
                 heartbeat_calls=heartbeats, ops=ops,
             )
             with (
-                patch("src.scheduler.run_morning_brief", fake_morning),
-                patch("src.scheduler.run_daily_digest", fake_evening),
-                patch("src.scheduler.run_weekly_meta", fake_weekly),
+                patch("src.briefing_service.run_morning_brief", fake_morning),
+                patch("src.briefing_service.run_daily_digest", fake_evening),
+                patch("src.briefing_service.run_weekly_meta", fake_weekly),
             ):
-                await scheduler.run_tick(now_ms=MON_0715_MS)
+                await tick_all(scheduler, MON_0715_MS)
 
             warns = [row for row in ops.sent if row.get("severity") == "WARN"]
             self.assertTrue(any("finance" in row["message"] for row in warns))
@@ -496,11 +508,11 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
                 heartbeat_calls=heartbeats, ops=ops, config=config,
             )
             with (
-                patch("src.scheduler.run_morning_brief", fake_morning),
-                patch("src.scheduler.run_daily_digest", fake_evening),
-                patch("src.scheduler.run_weekly_meta", fake_weekly),
+                patch("src.briefing_service.run_morning_brief", fake_morning),
+                patch("src.briefing_service.run_daily_digest", fake_evening),
+                patch("src.briefing_service.run_weekly_meta", fake_weekly),
             ):
-                await scheduler.run_tick(now_ms=MON_0715_MS)
+                await tick_all(scheduler, MON_0715_MS)
 
             self.assertEqual(morning_calls[0]["max_total_stories"], 12)
             fallback_alerts = [
@@ -510,7 +522,7 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(fallback_alerts[0]["severity"], "WARN")
 
     async def test_synthesis_phase_timeout_and_keepalive(self) -> None:
-        self.assertEqual(_SYNTHESIS_PHASE_TIMEOUT_SEC, 900.0)
+        self.assertEqual(SYNTHESIS_TIMEOUT_SEC, 900.0)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             heartbeats: list[Path] = []
@@ -524,7 +536,7 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
                 return "ok"
 
             with patch("src.scheduler._HEARTBEAT_KEEPALIVE_SEC", 0.01):
-                result = await scheduler._run_phase("slow", slow(), 5.0)
+                result = await scheduler._run_phase("briefing", slow(), 5.0)
 
             self.assertEqual(result, "ok")
             self.assertGreaterEqual(len(heartbeats), 3)
@@ -540,8 +552,10 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
         pipeline_config: PipelineConfig | None = None,
         story_repo: Any = None,
         ops: Any = None,
+        tg: Any = None,
+        now_ms: int = MON_2005_MS,
     ) -> BotCommands:
-        return BotCommands(
+        return make_commands(
             collector_manager=collector or FakeCollectorManager(),
             query_service=query_service or FakeQueryService(repo),
             raw_repo=None,
@@ -554,6 +568,8 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
             story_repo=story_repo,
             pipeline_config=pipeline_config,
             ops_notifier=ops,
+            telegram_client=tg,
+            now_ms_fn=lambda: now_ms,
         )
 
     async def test_digest_run_am_and_pm_dispatch_morning_and_evening(self) -> None:
@@ -571,7 +587,9 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
             evening_source_soft_cap=2,
             evening_concurrency=2,
         )
-        commands = self._commands(repo, pipeline_config=config, story_repo=story_sentinel)
+        am, pm = FakeTelegram(), FakeTelegram()
+        morning = self._commands(repo, pipeline_config=config, story_repo=story_sentinel, tg=am, now_ms=MON_0715_MS)
+        evening = self._commands(repo, pipeline_config=config, story_repo=story_sentinel, tg=pm)
         morning_calls: list[dict[str, Any]] = []
         evening_calls: list[dict[str, Any]] = []
 
@@ -584,14 +602,14 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
             return {"status": "empty", "uk_date": f"{kwargs['uk_date']}-pm", "telegram_chunks": ["<b>PM</b>"]}
 
         with (
-            patch("src.bot.commands.run_morning_brief", fake_morning),
-            patch("src.bot.commands.run_daily_digest", fake_evening),
+            patch("src.briefing_service.run_morning_brief", fake_morning),
+            patch("src.briefing_service.run_daily_digest", fake_evening),
         ):
-            am_chunks = await commands.dispatch("/digest run am")
-            pm_chunks = await commands.dispatch("/digest run pm")
+            self.assertEqual(await morning.dispatch("/digest run am"), [])
+            self.assertEqual(await evening.dispatch("/digest run pm"), [])
 
-        self.assertEqual(am_chunks, ["<b>AM</b>"])
-        self.assertEqual(pm_chunks, ["<b>PM</b>"])
+        self.assertEqual(am.sent, ["<b>AM</b>"])
+        self.assertEqual(pm.sent, ["<b>PM</b>"])
         self.assertIs(morning_calls[0]["story_repo"], story_sentinel)
         self.assertEqual(morning_calls[0]["window_hours"], 14)
         self.assertEqual(morning_calls[0]["tavily_budget"], 5)
@@ -611,7 +629,8 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
         repo = FakeDigestRepo()
         ops = FakeOps()
         config = PipelineConfig(morning_max_total_stories=13, evening_candidate_max_age_hours=48)
-        commands = self._commands(repo, pipeline_config=config, ops=ops)
+        morning = self._commands(repo, pipeline_config=config, ops=ops, now_ms=MON_0715_MS)
+        evening = self._commands(repo, pipeline_config=config, ops=ops)
         morning_calls: list[dict[str, Any]] = []
         evening_calls: list[dict[str, Any]] = []
 
@@ -627,11 +646,11 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
             return {"status": "empty", "uk_date": f"{kwargs['uk_date']}-pm", "telegram_chunks": ["<b>PM</b>"]}
 
         with (
-            patch("src.bot.commands.run_morning_brief", fake_morning),
-            patch("src.bot.commands.run_daily_digest", fake_evening),
+            patch("src.briefing_service.run_morning_brief", fake_morning),
+            patch("src.briefing_service.run_daily_digest", fake_evening),
         ):
-            await commands.dispatch("/digest run am")
-            await commands.dispatch("/digest run pm")
+            await morning.dispatch("/digest run am")
+            await evening.dispatch("/digest run pm")
 
         self.assertEqual(morning_calls[0]["max_total_stories"], 13)
         self.assertEqual(evening_calls[0]["candidate_max_age_hours"], 48)
@@ -694,8 +713,8 @@ class AppCompositionTests(unittest.IsolatedAsyncioTestCase):
                 scheduler_start.assert_called_once()
                 self.assertIsInstance(app.story_repo, StoryRepo)
                 self.assertIs(app.query_service.story_repo, app.story_repo)
-                self.assertIs(app.scheduler._story_repo, app.story_repo)
-                self.assertIs(app.scheduler._web_search, app.web_search)
+                self.assertIs(app.briefings._story_repo, app.story_repo)
+                self.assertIs(app.briefings._web_search, app.web_search)
                 self.assertIsNotNone(app.db._write_conn)
                 await app.close()
             self.assertIsNone(app.db._write_conn)

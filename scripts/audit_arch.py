@@ -43,6 +43,9 @@ def classify_layer(mod: str) -> str:
     if mod.startswith("src.pipeline"):
         return "L4"
     if mod.startswith("src.bot") or mod.startswith("src.api") or mod in {
+        "src.briefing_preview",
+        "src.briefing_service",
+        "src.liveness",
         "src.scheduler",
         "src.ops_notifier",
         "src.healthcheck",
