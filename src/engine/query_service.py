@@ -6,6 +6,7 @@ import math
 import re
 from typing import Any
 
+from src.common.date_window import DateWindow, find_date_window
 from src.common.time_utils import now_utc_ms
 from src.common.entity_ids import canonical_entity_id
 from src.config import AliasEntry
@@ -23,6 +24,8 @@ _QUESTION_FILLER_RE = re.compile(
     r"(?:有什么|有哪些|什么|哪些|怎么|如何|多少|是否|帮我|请|告诉我|一下|关于|新闻|消息|资讯|热点|头条|内容|动态)"
     r"|[的了吗呢我你]"
 )
+# A question that names only a period is answered from this many of its entries.
+_PERIOD_POOL = 200
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]{2,}")
 
@@ -168,13 +171,16 @@ class QueryService:
         *,
         terms: list[str],
         top_k: int,
-        window_hours: int,
-        ref_ms: int,
+        since_ms: int,
+        until_ms: int | None = None,
     ) -> set[int]:
-        """Append recency-window rows that match expanded content terms; return their ids."""
-        since_ms = ref_ms - window_hours * 3_600_000
-        fetch_limit = max(50, top_k * 6) if terms else top_k
-        _, recent = await self.intel_repo.query_intel(since_ms=since_ms, min_score=5, limit=fetch_limit)
+        """Append rows of the period that match expanded content terms; return their ids."""
+        fetch_limit = max(50, top_k * 6) if terms else _PERIOD_POOL
+        _, recent = await self.intel_repo.query_intel(
+            since_ms=since_ms, until_ms=until_ms, min_score=5, limit=fetch_limit
+        )
+        if not terms:
+            recent = sorted(recent, key=lambda item: int(item["importance_score"]), reverse=True)
         seen_ids = {int(c["id"]) for c in candidates}
         fallback_ids: set[int] = set()
         for item in recent:
@@ -189,6 +195,43 @@ class QueryService:
             seen_ids.add(int(item["id"]))
         return fallback_ids
 
+    async def _search_period(
+        self, window: DateWindow, topic: str, *, top_k: int
+    ) -> tuple[list[dict[str, Any]], set[int]]:
+        """Find entries published within a period; a question without a topic gets the most important ones."""
+        expanded = self._expand_aliases_in_query(topic)
+        terms = self._content_terms(expanded)
+        hits: list[dict[str, Any]] = []
+        if terms:
+            hits = await self.intel_repo.search_fts_or_like(
+                expanded, limit=max(30, top_k * 3), since_ms=window.start_ms, until_ms=window.end_ms
+            )
+        fallback_ids: set[int] = set()
+        if len(hits) < 3:
+            fallback_ids = await self._append_recency_fallback(
+                hits, terms=terms, top_k=top_k, since_ms=window.start_ms, until_ms=window.end_ms - 1
+            )
+        return hits, fallback_ids
+
+    async def _find_candidates(
+        self, query: str, *, top_k: int, ref_ms: int
+    ) -> tuple[list[dict[str, Any]], set[int]]:
+        window, topic = find_date_window(query, ref_ms)
+        if window is not None:
+            hits, fallback_ids = await self._search_period(window, topic, top_k=top_k)
+            if hits:
+                return hits, fallback_ids
+        expanded_q = self._expand_aliases_in_query(query)
+        candidates = await self.intel_repo.search_fts_or_like(expanded_q, limit=max(30, top_k * 3))
+        window_hours = self._recency_window_hours(query)
+        if window_hours is None or len(candidates) >= 3:
+            return candidates, set()
+        fallback_ids = await self._append_recency_fallback(
+            candidates, terms=self._content_terms(expanded_q), top_k=top_k,
+            since_ms=ref_ms - window_hours * 3_600_000,
+        )
+        return candidates, fallback_ids
+
     async def retrieve_for_ask(
         self,
         query: str,
@@ -196,19 +239,9 @@ class QueryService:
         *,
         now_ms: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Retrieve FTS5+LIKE candidates with alias expansion & recency fallback, then re-rank."""
+        """Retrieve candidates (within the asked period when one is named), then re-rank."""
         ref_ms = now_ms if now_ms is not None else now_utc_ms()
-        expanded_q = self._expand_aliases_in_query(query)
-        candidates = await self.intel_repo.search_fts_or_like(expanded_q, limit=max(30, top_k * 3))
-
-        window_hours = self._recency_window_hours(query)
-        terms = self._content_terms(expanded_q)
-        fallback_ids: set[int] = set()
-        if window_hours is not None and len(candidates) < 3 and hasattr(self.intel_repo, "query_intel"):
-            fallback_ids = await self._append_recency_fallback(
-                candidates, terms=terms, top_k=top_k, window_hours=window_hours, ref_ms=ref_ms
-            )
-
+        candidates, fallback_ids = await self._find_candidates(query, top_k=top_k, ref_ms=ref_ms)
         if not candidates:
             return []
 

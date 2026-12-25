@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
-from collections.abc import AsyncIterator
+import threading
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TypeVar
 
 from src.common.time_utils import now_utc_ms
 from src.storage.backup import create_daily_backup, create_upgrade_backup
@@ -15,6 +18,9 @@ from src.storage.db.migrations import LATEST_VERSION, current_version, run_migra
 from src.storage.db.schema import apply_schema, ensure_columns
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
+
+_READER_THREADS = 2
 
 _PRAGMA_CACHE_KB = -65536  # 64 MiB per connection
 _WAL_TRUNCATE_THRESHOLD_BYTES = 16 * 1024 * 1024
@@ -24,8 +30,8 @@ _PRUNE_BATCH_SIZE = 500
 class IntelDatabase:
     """Single-writer serialized SQLite WAL database with mode=ro concurrent reads."""
 
-    # ponytail: sync sqlite3 calls run on the asyncio event loop (sub-5ms at single-user scale);
-    # if corpus exceeds ~50k rows or read p95 exceeds 50ms, offload reads to per-thread connections via asyncio.to_thread.
+    # Writes and indexed lookups take well under 5 ms and run on the event loop.
+    # Searches grow with the archive, so they go through run_read().
 
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path) if str(db_path) != ":memory:" else Path(":memory:")
@@ -33,6 +39,9 @@ class IntelDatabase:
         self._write_lock = asyncio.Lock()
         self._write_conn: sqlite3.Connection | None = None
         self._read_conn: sqlite3.Connection | None = None
+        self._readers = ThreadPoolExecutor(max_workers=_READER_THREADS, thread_name_prefix="intel-hub-read")
+        self._thread_state = threading.local()
+        self._thread_conns: list[sqlite3.Connection] = []
 
     async def init(self) -> None:
         """Open WAL write & mode=ro read connections and apply idempotent schema."""
@@ -68,11 +77,14 @@ class IntelDatabase:
         if self._is_memory:
             self._read_conn = wconn
         else:
-            ro_uri = f"{self.db_path.resolve().as_uri()}?mode=ro"
-            rconn = sqlite3.connect(ro_uri, uri=True, isolation_level=None, check_same_thread=False)
-            rconn.row_factory = sqlite3.Row
-            self._configure_read_conn(rconn)
-            self._read_conn = rconn
+            self._read_conn = self._open_read_conn()
+
+    def _open_read_conn(self) -> sqlite3.Connection:
+        ro_uri = f"{self.db_path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(ro_uri, uri=True, isolation_level=None, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        self._configure_read_conn(conn)
+        return conn
 
     def _backup_before_upgrade(self, conn: sqlite3.Connection) -> None:
         version = current_version(conn)
@@ -120,6 +132,23 @@ class IntelDatabase:
         if self._read_conn is None:
             raise RuntimeError("IntelDatabase.init() must be called before read_conn()")
         yield self._read_conn
+
+    async def run_read(self, query: Callable[[sqlite3.Connection], T]) -> T:
+        """Run a potentially slow query on a worker thread, so the event loop stays responsive."""
+        if self._read_conn is None:
+            raise RuntimeError("IntelDatabase.init() must be called before run_read()")
+        if self._is_memory:
+            return query(self._read_conn)
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._readers, self._read_in_thread, query)
+
+    def _read_in_thread(self, query: Callable[[sqlite3.Connection], T]) -> T:
+        conn = getattr(self._thread_state, "conn", None)
+        if conn is None:
+            conn = self._open_read_conn()
+            self._thread_state.conn = conn
+            self._thread_conns.append(conn)
+        return query(conn)
 
     async def maintenance(self, retention_days: int = 7, *, now_ms: int | None = None) -> dict[str, int]:
         """Batch-prune raw_text older than retention_days (0 disables pruning), run vacuum & checkpoint."""
@@ -195,7 +224,11 @@ class IntelDatabase:
         """Checkpoint WAL cleanly and close SQLite connections."""
         if self._write_conn is None:
             return
+        self._readers.shutdown(wait=True)
         async with self._write_lock:
+            for conn in self._thread_conns:
+                conn.close()
+            self._thread_conns.clear()
             if self._read_conn is not None and self._read_conn is not self._write_conn:
                 try:
                     self._read_conn.close()

@@ -6,6 +6,7 @@ import json
 import secrets
 from typing import Any
 
+from src.common.date_window import find_date_window
 from src.common.schemas import ACTIVE_TOPICS, MapChunkResult
 from src.common.text_norm import scrub_untrusted_tags, wrap_untrusted
 from src.common.time_utils import ms_to_iso_uk, ms_to_iso_utc, now_utc_ms
@@ -350,6 +351,16 @@ def _pack_qa_snippets(
     return snippets, web_snippets
 
 
+def _period_guidance(question: str, now_ms: int | None) -> str:
+    window, _ = find_date_window(question, now_ms if now_ms is not None else now_utc_ms())
+    if window is None:
+        return ""
+    return (
+        f"The question is about {window.first_day.isoformat()} to {window.last_day.isoformat()}. "
+        "If no snippet falls in that period, say so in the first sentence before offering anything from other dates.\n"
+    )
+
+
 def build_qa_prompts(
     question: str,
     candidates: list[dict[str, Any]],
@@ -385,6 +396,7 @@ def build_qa_prompts(
         "For multi-item news summaries, separate each item with a blank line so it is comfortable to read on mobile. "
         f"{web_guidance}"
         "Never invent facts not in the provided snippets.\n"
+        f"{_period_guidance(question, now_ms)}"
         f"Question: {scrub_untrusted_tags(question)}\n\n{wrapped}"
     )
     return system, user

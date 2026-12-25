@@ -1291,7 +1291,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self) -> None:
                 self.searched_queries: list[str] = []
 
-            async def search_fts_or_like(self, query: str, limit: int = 30) -> list[dict[str, Any]]:
+            async def search_fts_or_like(self, query: str, limit: int = 30, **period: Any) -> list[dict[str, Any]]:
                 _ = limit
                 self.searched_queries.append(query)
                 return []

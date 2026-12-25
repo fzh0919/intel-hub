@@ -202,7 +202,7 @@ class TestQueryService(unittest.IsolatedAsyncioTestCase):
                 self.search_query = ""
                 self.query_kwargs: dict[str, object] = {}
 
-            async def search_fts_or_like(self, q: str, limit: int = 30) -> list[dict]:
+            async def search_fts_or_like(self, q: str, limit: int = 30, **period: object) -> list[dict]:
                 self.search_query = q
                 return [
                     {

@@ -9,6 +9,7 @@ from typing import Any
 from src.common.entity_ids import canonical_entity_id
 from src.common.schemas import IntelExtractionResult, NormalizedEntity
 from src.common.time_utils import now_utc_ms
+from src.storage.db._ask_search import search_entries
 from src.storage.db._fts_query import (
     _append_like_clauses,
     _quote_fts_term,
@@ -253,7 +254,7 @@ class IntelRepo:
         where_sql = " AND ".join(where_parts)
         order_sql = "bm25(intel_fts, 2.0, 1.5, 1.0, 1.5) ASC, e.published_at_ms DESC" if fts_terms else "e.published_at_ms DESC"
 
-        async with self.db.read_conn() as conn:
+        def _query(conn: sqlite3.Connection) -> tuple[int, list[dict]]:
             total_row = conn.execute(f"SELECT COUNT(*) AS cnt {from_clause} WHERE {where_sql}", params).fetchone()
             total = int(total_row["cnt"]) if total_row else 0
             rows = conn.execute(
@@ -267,7 +268,9 @@ class IntelRepo:
                 [*params, limit, offset],
             ).fetchall()
             entities_map = _load_entities_map(conn, [int(row["id"]) for row in rows])
-        return total, [_hydrate_entry(row, entities_map.get(int(row["id"]), [])) for row in rows]
+            return total, [_hydrate_entry(row, entities_map.get(int(row["id"]), [])) for row in rows]
+
+        return await self.db.run_read(_query)
 
     def _append_structured_filters(
         self,
@@ -299,76 +302,20 @@ class IntelRepo:
                 params.append(entity_type.strip().upper())
             where_parts.append(f"EXISTS (SELECT 1 FROM item_entities ie WHERE {' AND '.join(sub_parts)})")
 
-    async def search_fts_or_like(self, query: str, limit: int = 30) -> list[dict]:
-        """Search intel_fts (trigram) with <3-char LIKE fallback and OR expansion for /ask."""
-        fts_terms, short_terms = _split_query_tokens(query, expand_cjk_phrases=True)
-        if not fts_terms and not short_terms:
-            return []
-        async with self.db.read_conn() as conn:
-            hits = self._run_ask_and_query(conn, fts_terms, short_terms, limit)
-            if hits or (len(fts_terms) + len(short_terms) <= 1):
-                return hits
-            return self._run_ask_or_query(conn, fts_terms, short_terms, limit)
-
-    def _run_ask_and_query(
-        self, conn: sqlite3.Connection, fts_terms: list[str], short_terms: list[str], limit: int
+    async def search_fts_or_like(
+        self, query: str, limit: int = 30, *, since_ms: int | None = None, until_ms: int | None = None
     ) -> list[dict]:
-        params: list[Any] = []
-        where_parts: list[str] = []
-        if fts_terms:
-            where_parts.append("intel_fts MATCH ?")
-            params.append(" ".join(_quote_fts_term(t) for t in fts_terms))
-            from_sql = "FROM intel_fts JOIN intel_entries e ON e.id = intel_fts.rowid JOIN raw_items r ON r.id = e.raw_item_id"
-            bm25_expr = "bm25(intel_fts, 2.0, 1.5, 1.0, 1.5)"
-            order_sql = f"{bm25_expr} ASC, e.published_at_ms DESC"
-        else:
-            from_sql = "FROM intel_entries e JOIN raw_items r ON r.id = e.raw_item_id"
-            bm25_expr = "0.0"
-            order_sql = "e.published_at_ms DESC"
-        _append_like_clauses(short_terms, where_parts, params)
-        rows = conn.execute(
-            f"SELECT e.*, r.source_type, r.source_id, r.author, r.url, r.published_at_estimated, "
-            f"{bm25_expr} AS bm25_score {from_sql} WHERE {' AND '.join(where_parts)} ORDER BY {order_sql} LIMIT ?",
-            [*params, limit],
-        ).fetchall()
-        return self._rows_to_ask_dicts(conn, rows)
+        """Search entries by relevance, optionally within a period."""
 
-    def _run_ask_or_query(
-        self, conn: sqlite3.Connection, fts_terms: list[str], short_terms: list[str], limit: int
-    ) -> list[dict]:
-        merged: dict[int, dict] = {}
-        if fts_terms:
-            rows = conn.execute(
-                "SELECT e.*, r.source_type, r.source_id, r.author, r.url, r.published_at_estimated, "
-                "bm25(intel_fts, 2.0, 1.5, 1.0, 1.5) AS bm25_score FROM intel_fts "
-                "JOIN intel_entries e ON e.id = intel_fts.rowid JOIN raw_items r ON r.id = e.raw_item_id "
-                "WHERE intel_fts MATCH ? ORDER BY bm25_score ASC, e.published_at_ms DESC LIMIT ?",
-                (" OR ".join(_quote_fts_term(t) for t in fts_terms), limit),
-            ).fetchall()
-            for item in self._rows_to_ask_dicts(conn, rows):
-                merged[item["id"]] = item
-        if short_terms:
-            or_clauses: list[str] = []
-            params: list[Any] = []
-            _append_like_clauses(short_terms, or_clauses, params)
-            rows = conn.execute(
-                f"SELECT e.*, r.source_type, r.source_id, r.author, r.url, r.published_at_estimated, "
-                f"0.0 AS bm25_score FROM intel_entries e JOIN raw_items r ON r.id = e.raw_item_id "
-                f"WHERE {' OR '.join(or_clauses)} ORDER BY e.published_at_ms DESC LIMIT ?",
-                [*params, limit],
-            ).fetchall()
-            for item in self._rows_to_ask_dicts(conn, rows):
-                merged.setdefault(item["id"], item)
-        return list(merged.values())[:limit]
+        def _search(conn: sqlite3.Connection) -> list[dict]:
+            rows = search_entries(conn, query, limit=limit, since_ms=since_ms, until_ms=until_ms)
+            entities = _load_entities_map(conn, [int(row["id"]) for row in rows])
+            return [
+                {**_hydrate_entry(row, entities.get(int(row["id"]), [])), "bm25_score": float(row["bm25_score"])}
+                for row in rows
+            ]
 
-    def _rows_to_ask_dicts(self, conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
-        entities_map = _load_entities_map(conn, [int(r["id"]) for r in rows])
-        out: list[dict] = []
-        for row in rows:
-            item = _hydrate_entry(row, entities_map.get(int(row["id"]), []))
-            item["bm25_score"] = float(row["bm25_score"])
-            out.append(item)
-        return out
+        return await self.db.run_read(_search)
 
     @staticmethod
     def _exclude_sources_clause(exclude_source_ids: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
