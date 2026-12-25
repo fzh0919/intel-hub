@@ -126,7 +126,7 @@ class YouTubeCollector(BaseCollector):
         self._owns_client = client is None
         self._client = client or build_safe_http_client()
         self._transcript_api_factory = transcript_api_factory
-        self._exists_fn = exists_fn
+        self.exists_fn = exists_fn
         self._max_videos_per_tick = max_videos_per_tick
         self._caption_timeout_sec = caption_timeout_sec
         self._jitter_range = jitter_range
@@ -238,7 +238,7 @@ class YouTubeCollector(BaseCollector):
         if video_id in self._permanent_skip_ids:
             return True
         url_hash = hash_canonical_url(f"https://www.youtube.com/watch?v={video_id}")
-        return bool(self._exists_fn is not None and url_hash and await self._exists_fn(url_hash))
+        return bool(self.exists_fn is not None and url_hash and await self.exists_fn(url_hash))
 
     async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncGenerator[CollectedItem]:
         feed_url = self._feed_url(source)

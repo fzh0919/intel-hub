@@ -12,9 +12,10 @@ from typing import Any
 from src.bot.commands import BotCommands
 from src.briefing_service import BriefingService
 from src.common.time_utils import now_utc_ms
-from src.config import EnvSettings, PipelineConfig
+from src.config import EnvSettings, PipelineConfig, SourceConfig
 from src.healthcheck import write_heartbeat
 from src.scheduler import Scheduler
+from src.source_registry import SourceRegistry
 
 
 def _touch_heartbeat(path: Path) -> None:
@@ -71,6 +72,25 @@ def make_scheduler(
         now_ms_fn=now_ms_fn,
         mono_fn=mono_fn,
     )
+
+
+class MemoryState:
+    """Key/value state without a database."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    async def get(self, key: str) -> str | None:
+        return self.values.get(key)
+
+    async def set(self, key: str, value: str) -> None:
+        self.values[key] = value
+
+
+def make_registry(*source_ids: str) -> SourceRegistry:
+    """Build a registry of plain RSS sources."""
+    sources = [SourceConfig(source_id=name, source_type="rss", url=f"https://example.com/{name}") for name in source_ids]
+    return SourceRegistry(sources, MemoryState(), lambda _sources: None)
 
 
 async def tick_all(scheduler: Scheduler, now_ms: int) -> None:

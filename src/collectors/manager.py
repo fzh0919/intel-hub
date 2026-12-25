@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
@@ -21,10 +22,11 @@ from src.collectors.base import (
     compute_cooldown_ms,
 )
 from src.collectors.feed_cache import FeedCache, ValidatorStore
+from src.collectors.feed_discovery import discover_source
 from src.collectors.github_rising import GitHubRisingCollector
 from src.collectors.reddit_hn import RedditHnCollector
 from src.collectors.rss import RssCollector
-from src.collectors.url_fetcher import UrlFetcher
+from src.collectors.url_fetcher import UrlFetcher, build_safe_http_client
 from src.collectors.youtube import YouTubeCollector
 from src.version import USER_AGENT
 
@@ -32,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 _MAX_PARALLEL_SOURCES = 6
 _SOURCE_TIMEOUT_SEC = 120.0
+_PREVIEW_TIMEOUT_SEC = 60.0
+_PREVIEW_ID = "__preview__"
 
 IngestCallback = Callable[[CollectedItem], Awaitable[tuple[str, int, str | None]]]
 NotifyCallback = Callable[[str, str, str], Awaitable[None]]
@@ -106,7 +110,7 @@ class CollectorManager:
         reddit_hn_collector: RedditHnCollector | None = None,
         github_rising_collector: GitHubRisingCollector | None = None,
     ) -> None:
-        self._sources = sources
+        self._sources = list(sources)
         self._raw_repo = raw_repo
         self._ingest_fn = ingest_fn
         self._notify_fn = notify_fn
@@ -133,6 +137,7 @@ class CollectorManager:
             exists_fn=self._url_hash_exists,
             github_token=github_token,
         )
+        self._probe_client = build_safe_http_client(headers={"User-Agent": USER_AGENT})
         self._collectors: dict[str, BaseCollector] = {
             "rss": self.rss,
             "youtube": self.youtube,
@@ -140,6 +145,31 @@ class CollectorManager:
             "hn": self.reddit_hn,
             "github_rising": self.github_rising,
         }
+
+    def set_sources(self, sources: list[SourceConfig]) -> None:
+        """Replace the sources; a sweep that is already running keeps the old ones."""
+        self._sources = list(sources)
+
+    async def discover(self, url: str) -> SourceConfig:
+        """Describe the feed, channel or subreddit behind a link."""
+        async with asyncio.timeout(_PREVIEW_TIMEOUT_SEC):
+            return await discover_source(self._probe_client, url)
+
+    async def preview(self, source: SourceConfig, *, limit: int = 3) -> list[CollectedItem]:
+        """Fetch the latest items without storing them, including ones already in the archive."""
+        probe = copy.copy(self._collectors[source.source_type])
+        probe.exists_fn = None
+        # A separate id keeps the source's saved ETag from answering "nothing new".
+        trial = source.model_copy(
+            update={"source_id": _PREVIEW_ID, "enabled": True, "limit": max(limit, min(source.limit, 10))})
+        items: list[CollectedItem] = []
+        async with asyncio.timeout(_PREVIEW_TIMEOUT_SEC):
+            async with aclosing(probe.iter_items(trial, now_ms=now_utc_ms())) as fetched:
+                async for item in fetched:
+                    items.append(item)
+                    if len(items) >= limit:
+                        break
+        return items
 
     async def _url_hash_exists(self, canonical_url_hash: str) -> bool:
         dup = await self._raw_repo.find_duplicate(canonical_url_hash, "__probe__", None, None)
@@ -312,3 +342,4 @@ class CollectorManager:
         """Close all owned HTTP clients."""
         for owner in (self.rss, self.youtube, self.reddit_hn, self.github_rising, self.url_fetcher):
             await owner.close()
+        await self._probe_client.aclose()

@@ -20,7 +20,7 @@ from src.common.schemas import CollectedItem, SourceHealthRecord
 from src.config import EnvSettings, PipelineConfig
 from src.engine.rate_limiter import RateLimiter
 from src.pipeline.llm_client import LLMClient
-from tests.helpers import make_commands, make_scheduler, tick_all
+from tests.helpers import make_commands, make_registry, make_scheduler, tick_all
 
 
 def _make_settings(tmp_dir: Path) -> EnvSettings:
@@ -397,6 +397,7 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 db=FakeDb(),
                 telegram_client=tg,
                 settings=settings,
+                source_registry=make_registry("hn_frontpage", "rss_broken_sample"),
                 now_ms_fn=lambda: int(datetime(2026, 12, 7, 20, 5, tzinfo=UTC).timestamp() * 1000),
             )
             bot = BotHandler(
@@ -458,9 +459,9 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 recent = sent_texts[-12:]
                 self.assertTrue(any("NVDA 良率持续改善" in text for text in recent))
                 self.assertTrue(any("NVDA · 近 30 天时间线" in text for text in recent))
-                self.assertTrue(any("hn_frontpage" in text for text in recent))
+                self.assertTrue(any("启用 2 个" in text for text in recent))
                 self.assertTrue(
-                    any("原因: <code>HTTP 403 from https://example.org/rss</code>" in text for text in recent)
+                    any("HTTP 403 from https://example.org/rss" in text for text in recent)
                 )
                 self.assertTrue(any("LLM 配额状态" in text for text in recent))
                 self.assertTrue(any("PENDING=2" in text for text in recent))
@@ -952,14 +953,15 @@ class BotAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             llm_client=None,
             markdown_archive=None,
             db=None,
+            source_registry=make_registry("src_broken", "src_cool", *(f"src_{i:02d}" for i in range(60))),
         )
-        pages = await cmds.dispatch("/sources")
-        self.assertGreaterEqual(len(pages), 2)
+        overview = await cmds.dispatch_plan("/sources")
+        self.assertIn("异常 2 个", overview.chunks[0])
+        self.assertEqual([button.label for button in overview.buttons[0]], ["src_broken", "src_cool"])
+        pages = await cmds.dispatch("/sources all 7")
         joined = "\n".join(pages)
-        self.assertIn("src_59", joined)
         self.assertIn("src_broken", joined)
-        self.assertLess(joined.index("src_cool"), joined.index("src_broken"))
-        self.assertLess(joined.index("src_broken"), joined.index("src_00"))
+        self.assertIn("src_cool", joined)
 
         entity_pages = await cmds.dispatch("/entity NVDA 30")
         self.assertGreaterEqual(len(entity_pages), 2)

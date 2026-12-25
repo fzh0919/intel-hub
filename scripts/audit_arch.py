@@ -48,6 +48,7 @@ def classify_layer(mod: str) -> str:
         "src.briefing_service",
         "src.liveness",
         "src.scheduler",
+        "src.source_registry",
         "src.ops_notifier",
         "src.healthcheck",
         "src.main",

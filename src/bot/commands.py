@@ -13,10 +13,12 @@ from src.bot.assistant import Assistant
 from src.bot.browse import Browser, story_buttons
 from src.bot.conversation import Conversation, StateStore
 from src.bot.replies import CommandPlan, RequestContext
+from src.bot.source_commands import SourceCommands, subscribe_button
 from src.briefing_service import BriefingService, Edition
 from src.collectors.base import FetchError, SSRFError
 from src.common.schemas import TOPIC_FALLBACK, VALID_TOPICS, TopicType
 from src.common.time_utils import ms_to_iso_uk, ms_to_uk_date, now_utc_ms
+from src.source_registry import SourceRegistry
 from src.pipeline.digest_synthesizer import format_html_link, safe_http_url, split_telegram_html
 
 logger = logging.getLogger(__name__)
@@ -73,6 +75,7 @@ class BotCommands:
         web_search: Any = None,
         qa_web_mode: str = "auto",
         state: StateStore | None = None,
+        source_registry: SourceRegistry | None = None,
     ) -> None:
         self._collector_manager = collector_manager
         self._query_service = query_service
@@ -84,6 +87,8 @@ class BotCommands:
         self._briefings = briefings
         self._web_search = web_search
         self._qa_web_mode = qa_web_mode
+        self._sources = (
+            SourceCommands(source_registry, collector_manager, raw_repo) if source_registry is not None else None)
         self._browser = Browser(query_service, digest_repo)
         self._assistant = Assistant(
             llm_client=llm_client, query_service=query_service, rate_limiter=rate_limiter,
@@ -104,7 +109,7 @@ class BotCommands:
         return {
             "/start": _text(self._help_text),
             "/help": _text(self._help_text),
-            "/add": _text(self._cmd_add),
+            "/add": _plan(self._cmd_add),
             "/ask": self._cmd_ask,
             "/web": self._assistant.ask_web,
             "/new": _plan(lambda _arg: self._assistant.start_over()),
@@ -139,8 +144,10 @@ class BotCommands:
     def is_slow(cls, raw_text: str) -> bool:
         """True for requests that call a model or fetch a page and therefore must not block others."""
         command, arg = cls._split(raw_text)
-        return command in {"/ask", "/web", "/add"} or (
-            command == "/digest" and arg.lower().split()[:1] == ["run"])
+        return (
+            command in {"/ask", "/web", "/add"}
+            or (command == "/digest" and arg.lower().split()[:1] == ["run"])
+            or (command == "/sources" and SourceCommands.is_slow(arg)))
 
     async def dispatch_plan(self, raw_text: str, context: RequestContext | None = None) -> CommandPlan:
         """Run a typed message or a pressed button."""
@@ -162,7 +169,8 @@ class BotCommands:
             "<code>E6 影响谁</code> 问最新一期；<code>12-18 晚 E6</code> 问那一期\n\n"
             "<b>管理</b>\n"
             "直接发链接就会收进档案\n"
-            "/sources 信源 · /status 状态 · /quota 用量\n"
+            "/sources 信源状态，添加、停用、测试\n"
+            "/status 状态 · /quota 用量\n"
             "/new 换个话题 · /cancel 停止正在处理的请求\n\n"
             "<b>其他</b>\n"
             "<code>/digest am|pm</code> 重发早报或晚报，<code>/digest run am|pm</code> 现在生成一份\n"
@@ -172,11 +180,13 @@ class BotCommands:
     async def _cmd_ask(self, arg: str, context: RequestContext) -> CommandPlan:
         return await self._assistant.ask(arg, context)
 
-    async def _cmd_add(self, arg: str) -> str:
+    async def _cmd_add(self, arg: str) -> CommandPlan:
         parts = arg.split()
         if not parts:
-            return "用法：<code>/add &lt;url&gt; [headlines|politics|finance|tech_ai|general]</code>"
-        return await self._handle_add(parts[0], _coerce_topic(parts[1] if len(parts) > 1 else None))
+            return CommandPlan(["用法：<code>/add &lt;url&gt; [headlines|politics|finance|tech_ai]</code>"])
+        text = await self._handle_add(parts[0], _coerce_topic(parts[1] if len(parts) > 1 else None))
+        offer = self._sources is not None and safe_http_url(parts[0]) is not None
+        return CommandPlan([text], buttons=[[subscribe_button(parts[0])]] if offer else [])
 
     async def _handle_add(self, url: str, topic: TopicType) -> str:
         if safe_http_url(url) is None:
@@ -328,37 +338,10 @@ class BotCommands:
             lines.append(f"• [{stance} {score}/10] {link} ({pub})")
         return CommandPlan(split_telegram_html(lines, max_chars=3800))
 
-    async def _cmd_sources(self, _arg: str) -> CommandPlan:
-        records = await self._raw_repo.list_health()
-        if not records:
-            return CommandPlan(["暂无信源运行记录。"])
-        now_ms = now_utc_ms()
-
-        def _rank(r: Any) -> tuple[int, str]:
-            in_cooldown = bool(r.cooldown_until_ms and now_ms < r.cooldown_until_ms)
-            if in_cooldown:
-                return 0, r.source_id
-            if r.consecutive_failures > 0:
-                return 1, r.source_id
-            return 2, r.source_id
-
-        lines = ["<b>信源健康状态</b>", ""]
-        for r in sorted(records, key=_rank):
-            if r.cooldown_until_ms and now_ms < r.cooldown_until_ms:
-                state = f"🟠 冷却中 ({html.escape(ms_to_iso_uk(r.cooldown_until_ms))})"
-            elif r.consecutive_failures > 0:
-                state = f"🟡 异常 x{r.consecutive_failures}"
-            else:
-                state = "🟢 正常"
-            last_ok = ms_to_iso_uk(r.last_success_at_ms) if r.last_success_at_ms else "未成功"
-            entry = (
-                f"• <code>{html.escape(r.source_id, quote=True)}</code> ({html.escape(r.source_type)}) {state}\n"
-                f"  累计入库: {r.items_ingested_total} · 最近成功: {html.escape(last_ok)}"
-            )
-            if (r.consecutive_failures > 0 or (r.cooldown_until_ms and now_ms < r.cooldown_until_ms)) and r.last_error:
-                entry += f"\n  原因: <code>{html.escape(r.last_error[:120], quote=True)}</code>"
-            lines.append(entry)
-        return CommandPlan(split_telegram_html(lines, max_chars=3800))
+    async def _cmd_sources(self, arg: str) -> CommandPlan:
+        if self._sources is None:
+            return CommandPlan(["当前实例未启用信源管理。"])
+        return await self._sources.run(arg)
 
     async def _cmd_quota(self, _arg: str) -> str:
         snap = await self._rate_limiter.get_quota_snapshot()

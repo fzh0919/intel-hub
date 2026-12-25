@@ -37,7 +37,7 @@ class GitHubRisingCollector(BaseCollector):
     ) -> None:
         self._owns_client = client is None
         self._client = client or build_safe_http_client()
-        self._exists_fn = exists_fn
+        self.exists_fn = exists_fn
         self._github_token = github_token.strip()
         self._user_agent = user_agent
 
@@ -128,7 +128,7 @@ class GitHubRisingCollector(BaseCollector):
             if not full_name or not html_url:
                 continue
             url_hash = hash_canonical_url(html_url)
-            if self._exists_fn is not None and url_hash and await self._exists_fn(url_hash):
+            if self.exists_fn is not None and url_hash and await self.exists_fn(url_hash):
                 continue
             readme = await self._fetch_readme_excerpt(full_name)
             item = self._build_item(source, repo, readme, now_ms)

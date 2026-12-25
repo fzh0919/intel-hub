@@ -5,7 +5,7 @@ from __future__ import annotations
 import calendar
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 
 from src.common.schemas import TOPIC_FALLBACK, VALID_TOPICS, CollectedItem, TopicType
@@ -100,6 +100,9 @@ def entry_published_ms(entry: Any, now_ms: int) -> tuple[int, bool]:
 
 class BaseCollector(ABC):
     """Abstract interface for L2 pure-text source collectors."""
+
+    # Tells whether a URL hash is already stored, so that known items are not fetched again.
+    exists_fn: Callable[[str], Awaitable[bool]] | None = None
 
     @abstractmethod
     def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncGenerator[CollectedItem]:

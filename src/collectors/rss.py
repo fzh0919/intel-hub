@@ -81,7 +81,7 @@ class RssCollector(BaseCollector):
         self._owns_client = client is None
         self._client = client or build_safe_http_client(headers=_RSS_DEFAULT_HEADERS)
         self._url_fetcher = url_fetcher
-        self._exists_fn = exists_fn
+        self.exists_fn = exists_fn
         self._feeds = feed_cache or FeedCache()
 
     async def _maybe_fetch_full(
@@ -117,9 +117,9 @@ class RssCollector(BaseCollector):
         if not link and not ext_id:
             return None
 
-        if link and self._exists_fn is not None:
+        if link and self.exists_fn is not None:
             url_hash = hash_canonical_url(link)
-            if url_hash and await self._exists_fn(url_hash):
+            if url_hash and await self.exists_fn(url_hash):
                 return None
 
         pub_ms, pub_est = entry_published_ms(entry, ts_ms)

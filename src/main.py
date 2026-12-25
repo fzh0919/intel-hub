@@ -28,6 +28,7 @@ from src.pipeline.llm_client import LLMClient
 from src.pipeline.web_search import TavilySearchClient
 from src.pipeline.worker import BackgroundWorker
 from src.redaction import redact_text
+from src.source_registry import SourceRegistry
 from src.scheduler import COMPONENTS as SCHEDULER_COMPONENTS, Scheduler
 from src.storage.db.core import IntelDatabase
 from src.storage.db.digest_repo import DigestRepo
@@ -142,6 +143,7 @@ class IntelHubApp:
             max_sources_per_sweep=app_config.pipeline.max_sources_per_sweep,
             validator_store=self.state_repo,
         )
+        self.sources = SourceRegistry(app_config.sources, self.state_repo, self.collector_manager.set_sources)
         self.llm_client = LLMClient(
             settings,
             self.rate_limiter,
@@ -205,6 +207,7 @@ class IntelHubApp:
             web_search=self.web_search,
             qa_web_mode=app_config.pipeline.qa_web_mode,
             state=self.state_repo,
+            source_registry=self.sources,
         )
         assert self.telegram_client is not None
         return BotHandler(
@@ -256,6 +259,7 @@ class IntelHubApp:
     async def start(self) -> None:
         """Initialize DB and start HTTP API, worker, scheduler, and optional Telegram bot."""
         await self.db.init()
+        await self.sources.load()
         await self.api_server.start()
         self.liveness.register("worker", max_silence_sec=_WORKER_MAX_SILENCE_SEC)
         self.worker.start()
@@ -265,7 +269,7 @@ class IntelHubApp:
         if self.bot_handler is not None:
             self.liveness.register("bot", max_silence_sec=_LOOP_MAX_SILENCE_SEC)
             self.bot_handler.start()
-        enabled_sources = sum(1 for s in self.app_config.sources if s.enabled)
+        enabled_sources = sum(1 for item in self.sources.list_all() if item.config.enabled)
         started_uk = ms_to_iso_uk(now_utc_ms())
         await self.ops_notifier.send(
             (

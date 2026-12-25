@@ -197,7 +197,7 @@ class RedditHnCollector(BaseCollector):
     ) -> None:
         self._owns_client = client is None
         self._client = client or build_safe_http_client()
-        self._exists_fn = exists_fn
+        self.exists_fn = exists_fn
         self._reddit_user_agent = reddit_user_agent
         self._reddit_client_id = reddit_client_id.strip()
         self._reddit_client_secret = reddit_client_secret.strip()
@@ -291,7 +291,7 @@ class RedditHnCollector(BaseCollector):
             post_id = str(post["id"])
             discussion_url = f"https://www.reddit.com/r/{source.subreddit}/comments/{post_id}"
             url_hash = hash_canonical_url(discussion_url)
-            if self._exists_fn is not None and url_hash and await self._exists_fn(url_hash):
+            if self.exists_fn is not None and url_hash and await self.exists_fn(url_hash):
                 continue
 
             op_text = str(post.get("selftext") or "").strip()
@@ -365,7 +365,7 @@ class RedditHnCollector(BaseCollector):
 
             discussion_url = f"https://news.ycombinator.com/item?id={obj_id}"
             url_hash = hash_canonical_url(discussion_url)
-            if self._exists_fn is not None and url_hash and await self._exists_fn(url_hash):
+            if self.exists_fn is not None and url_hash and await self.exists_fn(url_hash):
                 continue
 
             op_text = html_to_clean_text(str(hit.get("story_text") or ""))
