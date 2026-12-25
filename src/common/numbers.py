@@ -6,6 +6,8 @@ import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
+from src.common.number_words import WORD_VALUES, compound_numbers
+
 _SCALES: dict[str, float] = {
     "万亿": 1e12, "千亿": 1e11, "百亿": 1e10, "十亿": 1e9, "亿": 1e8, "千万": 1e7, "百万": 1e6, "十万": 1e5, "万": 1e4,
     "trillion": 1e12, "trn": 1e12, "tn": 1e12, "billion": 1e9, "bn": 1e9, "million": 1e6, "mln": 1e6, "mn": 1e6,
@@ -35,13 +37,7 @@ _APPROXIMATE_BEFORE = re.compile(r"(?:超|超过|逾|近|约|大约|接近|不�
 _APPROXIMATE_AFTER = re.compile(r"\s*(?:多|余|左右|以上|上下)")
 _SMALLEST_CHECKED = 11
 
-_WORD_VALUES: dict[str, float] = {
-    word: value for value, word in enumerate(
-        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
-        "seventeen eighteen nineteen".split())
-} | {word: value * 10 for value, word in enumerate(
-    "twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2)}
-_WORDS = "|".join(sorted(_WORD_VALUES, key=len, reverse=True))
+_WORDS = "|".join(sorted(WORD_VALUES, key=len, reverse=True))
 _WORD_NUMBER_RE = re.compile(
     rf"\b(?P<first>{_WORDS})(?:[\s-](?P<second>{_WORDS}))?(?:[\s-](?P<scale>hundred|thousand|million|billion|trillion))?"
     rf"(?:{_SEP}(?P<percent>percent|per{_SEP}cent|percentage{_SEP}point|basis{_SEP}point))?", re.IGNORECASE)
@@ -62,7 +58,7 @@ def _value(number: str) -> float:
     """Read "12", "twelve" or "twenty-five"."""
     if number[0].isdigit():
         return float(number)
-    return sum(_WORD_VALUES[word] for word in re.split(_SEP, number.lower()))
+    return sum(WORD_VALUES[word] for word in re.split(_SEP, number.lower()))
 
 
 def _part_of_one(words: str) -> float:
@@ -219,11 +215,13 @@ def source_quantities(texts: Iterable[str]) -> list[Quantity]:
                 known.add(Quantity(float(match["number"].replace(",", "")), is_bare=not match["scale"]))
         known.update(find_quantities(text))
         for match in _WORD_NUMBER_RE.finditer(text):
-            value = _WORD_VALUES[match["first"].lower()] + _WORD_VALUES.get((match["second"] or "").lower(), 0)
+            value = WORD_VALUES[match["first"].lower()] + WORD_VALUES.get((match["second"] or "").lower(), 0)
             value *= _SCALES[match["scale"].lower()] if match["scale"] else 1
             percent = match["percent"]
             known.add(Quantity(value * (_percent_factor(percent) if percent else 1.0), is_percent=bool(percent)))
         known.update(_idiom_quantities(text))
+        known.update(
+            Quantity(value * _PERCENT.get(unit, 1.0), is_percent=bool(unit)) for value, unit in compound_numbers(text))
         lowered = text.lower()
         for word, value in _FRACTIONS.items():
             if word in lowered:
