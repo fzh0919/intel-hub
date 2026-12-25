@@ -264,7 +264,7 @@ class StoryAskTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertTrue(used_llm)
-        self.assertEqual(query_service.story_calls, [("m1", None)])
+        self.assertEqual(query_service.story_calls, [("M1", None)])
         self.assertEqual(len(web.calls), 1)
         self.assertEqual(web.calls[0]["query"], "隔夜市场综述 latest updates")
         self.assertIn("最新进展与关键背景", llm.calls[0]["user_prompt"])
@@ -287,7 +287,7 @@ class StoryAskTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(used_llm)
         self.assertIn("未找到编号 E99", answer)
-        self.assertIn("/digest am|pm", answer)
+        self.assertIn("/today", answer)
         self.assertEqual(llm.calls, [])
         self.assertEqual(web.calls, [])
         self.assertEqual(limiter.calls, 0)

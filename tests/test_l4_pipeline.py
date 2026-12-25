@@ -841,7 +841,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_long_qa_answer_preserves_citations_and_paginates(self) -> None:
         from src.bot.telegram_client import TelegramClient
         from src.common.schemas import QaAnswerResult, QaCitation
-        from src.pipeline.qa_agent import _render_qa_html
+        from src.pipeline.qa_render import _render_qa_html
 
         long_answer = "\n\n".join(f"第 {i} 条新闻背景与细节：" + ("内容" * 450) for i in range(1, 6))
         rendered = _render_qa_html(
@@ -879,7 +879,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_inline_citations_domain_spacing_and_deep_ask(self) -> None:
         from src.common.schemas import QaAnswerResult, QaCitation
-        from src.pipeline.qa_agent import _render_qa_html
+        from src.pipeline.qa_render import _render_qa_html
 
         rendered = _render_qa_html(
             QaAnswerResult(
@@ -1178,7 +1178,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_qa_render_rebuilds_web_and_archive_citations(self) -> None:
         from src.common.schemas import QaAnswerResult, QaCitation, WebCitation
-        from src.pipeline.qa_agent import _render_qa_html
+        from src.pipeline.qa_render import _render_qa_html
 
         rendered = _render_qa_html(
             QaAnswerResult(
@@ -1264,7 +1264,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             await client.close()
 
     async def test_tavily_first_call_432_footer_hides_zero_of_limit(self) -> None:
-        from src.pipeline.qa_agent import _format_web_meta_footer
+        from src.pipeline.qa_render import _format_web_meta_footer
         from src.pipeline.web_search import TavilySearchClient
 
         client = TavilySearchClient(
@@ -1376,7 +1376,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             await client.close()
 
     async def test_tavily_all_invalid_keys_reports_invalid_status(self) -> None:
-        from src.pipeline.qa_agent import _format_web_meta_footer
+        from src.pipeline.qa_render import _format_web_meta_footer
         from src.pipeline.web_search import TavilySearchClient
 
         client = TavilySearchClient(
@@ -1394,7 +1394,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             await client.close()
 
     async def test_digest_and_weekly_prompts_anchor_to_ref_ms(self) -> None:
-        from src.pipeline.qa_agent import _rebuild_web_citations
+        from src.pipeline.qa_render import _rebuild_web_citations
         from src.pipeline.weekly_meta import run_weekly_meta
 
         fixed_ms = 1_796_567_520_000

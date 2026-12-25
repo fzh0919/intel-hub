@@ -5,16 +5,19 @@ from __future__ import annotations
 import html
 import logging
 import re
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from src.bot.assistant import Assistant
+from src.bot.browse import Browser, story_buttons
+from src.bot.conversation import Conversation, StateStore
+from src.bot.replies import CommandPlan, RequestContext
 from src.briefing_service import BriefingService, Edition
 from src.collectors.base import FetchError, SSRFError
 from src.common.schemas import TOPIC_FALLBACK, VALID_TOPICS, TopicType
 from src.common.time_utils import ms_to_iso_uk, ms_to_uk_date, now_utc_ms
 from src.pipeline.digest_synthesizer import format_html_link, safe_http_url, split_telegram_html
-from src.pipeline.qa_agent import answer_question
 
 logger = logging.getLogger(__name__)
 
@@ -39,13 +42,18 @@ def _edition_token(raw: str) -> Edition | None:
     return None
 
 
-@dataclass(slots=True)
-class CommandPlan:
-    """Outbound message chunks plus an optional HTML attachment."""
+# Shown in Telegram's menu. Everything here also works from buttons or plain text.
+BOT_MENU: list[tuple[str, str]] = [
+    ("today", "最新简报，点编号看详情"),
+    ("find", "找旧闻，可带时间和主题"),
+    ("weekly", "最新周报"),
+    ("sources", "信源状态与管理"),
+    ("status", "系统状态"),
+    ("new", "换个话题，不参考前面的对话"),
+    ("help", "使用说明"),
+]
 
-    chunks: list[str]
-    html_path: str | None = None
-    doc_filename: str = ""
+Handler = Callable[[str, RequestContext], Awaitable[CommandPlan]]
 
 
 class BotCommands:
@@ -63,7 +71,8 @@ class BotCommands:
         db: Any,
         briefings: BriefingService | None = None,
         web_search: Any = None,
-        qa_web_mode: str = "always",
+        qa_web_mode: str = "auto",
+        state: StateStore | None = None,
     ) -> None:
         self._collector_manager = collector_manager
         self._query_service = query_service
@@ -75,79 +84,93 @@ class BotCommands:
         self._briefings = briefings
         self._web_search = web_search
         self._qa_web_mode = qa_web_mode
+        self._browser = Browser(query_service, digest_repo)
+        self._assistant = Assistant(
+            llm_client=llm_client, query_service=query_service, rate_limiter=rate_limiter,
+            conversation=Conversation(state), web_search=web_search, web_mode=qa_web_mode)
+        self._handlers: dict[str, Handler] = self._build_handlers()
+
+    def _build_handlers(self) -> dict[str, Handler]:
+        def _text(render: Callable[[str], Awaitable[str]]) -> Handler:
+            async def _run(arg: str, _context: RequestContext) -> CommandPlan:
+                return CommandPlan([await render(arg)])
+            return _run
+
+        def _plan(render: Callable[[str], Awaitable[CommandPlan]]) -> Handler:
+            async def _run(arg: str, _context: RequestContext) -> CommandPlan:
+                return await render(arg)
+            return _run
+
+        return {
+            "/start": _text(self._help_text),
+            "/help": _text(self._help_text),
+            "/add": _text(self._cmd_add),
+            "/ask": self._cmd_ask,
+            "/web": self._assistant.ask_web,
+            "/new": _plan(lambda _arg: self._assistant.start_over()),
+            "/today": _plan(self._browser.today),
+            "/story": _plan(self._browser.story),
+            "/find": _plan(self._browser.find),
+            "/entry": _plan(self._browser.entry),
+            "/weekly": _plan(lambda _arg: self._browser.weekly()),
+            "/digest": _plan(self._cmd_digest),
+            "/entity": _plan(self._cmd_entity),
+            "/sources": _plan(self._cmd_sources),
+            "/quota": _text(self._cmd_quota),
+            "/status": _text(self._cmd_status),
+        }
 
     async def dispatch(self, raw_text: str) -> list[str]:
-        """Route command or bare URL to handler and return HTML-escaped message chunks."""
+        """Run a message and return only its HTML-escaped message chunks."""
         return (await self.dispatch_plan(raw_text)).chunks
 
     @staticmethod
-    def is_slow(raw_text: str) -> bool:
-        """True for requests that call a model or fetch a page and therefore must not block others."""
-        words = raw_text.strip().lower().split()
-        if not words:
-            return False
-        cmd = words[0].split("@", 1)[0]
-        return bool(
-            _URL_PREFIX_RE.match(words[0]) or cmd in {"/ask", "/add"} or (cmd == "/digest" and words[1:2] == ["run"])
-        )
-
-    async def dispatch_plan(self, raw_text: str) -> CommandPlan:
-        """Route command and return chunks plus an optional document."""
+    def _split(raw_text: str) -> tuple[str, str]:
+        """Split a message into command and argument; links and plain text count as commands too."""
         text = raw_text.strip()
-        if not text:
-            return CommandPlan([self._help_text()])
-
         if _URL_PREFIX_RE.match(text):
-            parts = text.split(maxsplit=1)
-            topic = _coerce_topic(parts[1] if len(parts) > 1 else None)
-            return CommandPlan([await self._handle_add(parts[0], topic)])
-
+            return "/add", text
         if not text.startswith("/"):
-            return CommandPlan([self._help_text()])
+            return ("/ask", text) if text else ("/help", "")
+        first, _, rest = text.partition(" ")
+        return first.split("@", 1)[0].lower(), rest.strip()
 
-        cmd_token, _, rest = text.partition(" ")
-        cmd = cmd_token.split("@", 1)[0].lower()
-        arg = rest.strip()
+    @classmethod
+    def is_slow(cls, raw_text: str) -> bool:
+        """True for requests that call a model or fetch a page and therefore must not block others."""
+        command, arg = cls._split(raw_text)
+        return command in {"/ask", "/web", "/add"} or (
+            command == "/digest" and arg.lower().split()[:1] == ["run"])
 
-        if cmd in {"/start", "/help"}:
-            return CommandPlan([self._help_text()])
-        if cmd == "/add":
-            return CommandPlan([await self._cmd_add(arg)])
-        if cmd == "/ask":
-            ans, _ = await answer_question(
-                llm_client=self._llm_client,
-                query_service=self._query_service,
-                rate_limiter=self._rate_limiter,
-                question=arg,
-                web_search=self._web_search,
-                web_mode=self._qa_web_mode,
-            )
-            return CommandPlan([ans])
-        if cmd == "/digest":
-            return await self._cmd_digest(arg)
-        if cmd == "/entity":
-            return CommandPlan(await self._cmd_entity(arg))
-        if cmd == "/sources":
-            return CommandPlan(await self._cmd_sources())
-        if cmd == "/quota":
-            return CommandPlan([await self._cmd_quota()])
-        if cmd == "/status":
-            return CommandPlan([await self._cmd_status()])
-        return CommandPlan([f"未知指令 <code>{html.escape(cmd, quote=True)}</code>，发送 /help 查看用法。"])
+    async def dispatch_plan(self, raw_text: str, context: RequestContext | None = None) -> CommandPlan:
+        """Run a typed message or a pressed button."""
+        command, arg = self._split(raw_text)
+        handler = self._handlers.get(command)
+        if handler is None:
+            return CommandPlan([f"未知指令 <code>{html.escape(command, quote=True)}</code>，发送 /help 查看用法。"])
+        return await handler(arg, context or RequestContext())
 
-    def _help_text(self) -> str:
+    async def _help_text(self, _arg: str) -> str:
         return (
-            "<b>Intel Hub 指令手册</b>\n"
-            "• 直接发送 <code>https://...</code> 或 <code>/add &lt;url&gt; [headlines|politics|finance|tech_ai]</code>：立即抓取入库\n"
-            "• <code>/ask &lt;问题&gt;</code> · <code>/ask #&lt;id&gt;</code> · <code>/ask E1</code> · <code>/ask M1</code>："
-            "本地档案与实时联网问答，支持早晚报条目追问\n"
-            "• <code>/digest</code> · <code>/digest am|pm</code> · <code>/digest text [am|pm]</code> · "
-            "<code>/digest &lt;headlines|politics|finance|tech_ai&gt;</code>：最新简报、纯文本存档或主题过滤\n"
-            "• <code>/digest run [am|pm]</code>：现在就要一份；未到点时是预览，不影响定时简报\n"
-            "• <code>/cancel</code>：停止正在进行的提问或抓取\n"
-            "• <code>/entity &lt;id&gt; [days]</code> · <code>/sources</code> · <code>/quota</code> · <code>/status</code>："
-            "实体时间线与系统状态"
+            "<b>直接打字提问就行</b>\n"
+            "例如“昨天英伟达怎么了”。接着问“那对股价呢”，我会接上文；回复某条消息，就是追问那条消息。\n\n"
+            "<b>看</b>\n"
+            "/today 最新简报，点编号看详情\n"
+            "/find 找旧闻，例如 <code>/find 上周 关税</code>\n"
+            "/weekly 最新周报\n\n"
+            "<b>问某一条</b>\n"
+            "<code>E6 影响谁</code> 问最新一期；<code>12-18 晚 E6</code> 问那一期\n\n"
+            "<b>管理</b>\n"
+            "直接发链接就会收进档案\n"
+            "/sources 信源 · /status 状态 · /quota 用量\n"
+            "/new 换个话题 · /cancel 停止正在处理的请求\n\n"
+            "<b>其他</b>\n"
+            "<code>/digest am|pm</code> 重发早报或晚报，<code>/digest run am|pm</code> 现在生成一份\n"
+            "<code>/entity NVDA 30</code> 某个公司或人物近 30 天的动态"
         )
+
+    async def _cmd_ask(self, arg: str, context: RequestContext) -> CommandPlan:
+        return await self._assistant.ask(arg, context)
 
     async def _cmd_add(self, arg: str) -> str:
         parts = arg.split()
@@ -197,12 +220,12 @@ class BotCommands:
         if cleaned in {"am", "morning", "pm", "evening"}:
             suffix = "-am" if cleaned in {"am", "morning"} else "-pm"
             latest = await self._latest_saved_by_suffix(suffix)
-            return self._saved_digest_plan(latest, topic_filter=None)
+            return await self._saved_digest_plan(latest, topic_filter=None)
         topic_filter = cleaned if cleaned in VALID_TOPICS else None
         if cleaned and topic_filter is None:
             return CommandPlan([_DIGEST_USAGE])
         latest = await self._query_service.get_latest_digest()
-        return self._saved_digest_plan(latest, topic_filter=topic_filter)
+        return await self._saved_digest_plan(latest, topic_filter=topic_filter)
 
     async def _latest_saved_by_suffix(self, suffix: str) -> dict[str, Any] | None:
         lister = getattr(self._digest_repo, "list_recent_digests", None)
@@ -229,7 +252,7 @@ class BotCommands:
             hint = "请稍后重新运行。" if res.get("preview") else "系统会自动重试发送。"
             return CommandPlan([f"⚠️ 简报已生成，但发送失败。{hint}"])
         if res.get("status") == "already_sent":
-            return self._saved_digest_plan(
+            return await self._saved_digest_plan(
                 await self._query_service.get_latest_digest(str(res["uk_date"])), topic_filter=None)
         return CommandPlan([])
 
@@ -243,7 +266,9 @@ class BotCommands:
         except OSError:
             return None
 
-    def _saved_digest_plan(self, digest: dict[str, Any] | None, *, topic_filter: str | None) -> CommandPlan:
+    async def _saved_digest_plan(
+        self, digest: dict[str, Any] | None, *, topic_filter: str | None
+    ) -> CommandPlan:
         html_path = None if topic_filter else self._existing_html_path(digest)
         if not digest or html_path is None:
             return CommandPlan(self._render_saved_digest(digest, topic_filter=topic_filter))
@@ -252,7 +277,8 @@ class BotCommands:
             f"<b>Intel Hub 日报存档 · {html.escape(uk_date)}</b>\n"
             "<i>📎 完整排版与图表见下方离线网页附件 · 发送 /digest text 查看纯文本</i>")
         return CommandPlan(
-            [header], html_path=html_path, doc_filename=f"intel-hub-{uk_date}.html")
+            [header], html_path=html_path, doc_filename=f"intel-hub-{uk_date}.html",
+            buttons=story_buttons(await self._query_service.list_issue_stories(uk_date)))
 
     def _render_saved_digest(self, digest: dict[str, Any] | None, *, topic_filter: str | None) -> list[str]:
         if not digest:
@@ -276,18 +302,19 @@ class BotCommands:
         header = f"<b>Intel Hub 日报存档 · {html.escape(uk_date)}</b>"
         return split_telegram_html(blocks, header=header, max_chars=3800)
 
-    async def _cmd_entity(self, arg: str) -> list[str]:
+    async def _cmd_entity(self, arg: str) -> CommandPlan:
         parts = arg.split()
         if not parts:
-            return ["用法：<code>/entity &lt;实体或Ticker&gt; [days]</code>"]
-        entity_id = parts[0]
+            return CommandPlan(["用法：<code>/entity &lt;实体或Ticker&gt; [days]</code>"])
         days = 30
-        if len(parts) > 1 and parts[1].isdigit():
-            days = max(1, min(180, int(parts[1])))
+        if len(parts) > 1 and parts[-1].isdigit():
+            days = max(1, min(180, int(parts.pop())))
+        entity_id = " ".join(parts)
 
         timeline = await self._query_service.get_entity_timeline(entity_id, days=days, min_score=1, limit=10)
         if not timeline or not timeline.get("entries"):
-            return [f"近 {days} 天内未找到实体 <code>{html.escape(entity_id, quote=True)}</code> 的高信号记录。"]
+            return CommandPlan(
+                [f"近 {days} 天内未找到实体 <code>{html.escape(entity_id, quote=True)}</code> 的高信号记录。"])
 
         cid = html.escape(str(timeline["canonical_id"]), quote=True)
         breakdown = timeline.get("stance_breakdown") or {}
@@ -299,12 +326,12 @@ class BotCommands:
             stance = html.escape(str(entry.get("stance") or "INFO"), quote=True)
             score = int(entry.get("importance_score") or 0)
             lines.append(f"• [{stance} {score}/10] {link} ({pub})")
-        return split_telegram_html(lines, max_chars=3800)
+        return CommandPlan(split_telegram_html(lines, max_chars=3800))
 
-    async def _cmd_sources(self) -> list[str]:
+    async def _cmd_sources(self, _arg: str) -> CommandPlan:
         records = await self._raw_repo.list_health()
         if not records:
-            return ["暂无信源运行记录。"]
+            return CommandPlan(["暂无信源运行记录。"])
         now_ms = now_utc_ms()
 
         def _rank(r: Any) -> tuple[int, str]:
@@ -331,9 +358,9 @@ class BotCommands:
             if (r.consecutive_failures > 0 or (r.cooldown_until_ms and now_ms < r.cooldown_until_ms)) and r.last_error:
                 entry += f"\n  原因: <code>{html.escape(r.last_error[:120], quote=True)}</code>"
             lines.append(entry)
-        return split_telegram_html(lines, max_chars=3800)
+        return CommandPlan(split_telegram_html(lines, max_chars=3800))
 
-    async def _cmd_quota(self) -> str:
+    async def _cmd_quota(self, _arg: str) -> str:
         snap = await self._rate_limiter.get_quota_snapshot()
         lines = [
             f"<b>LLM 配额状态 ({html.escape(str(snap['state']))})</b>",
@@ -363,7 +390,7 @@ class BotCommands:
                 )
         return "\n".join(lines)
 
-    async def _cmd_status(self) -> str:
+    async def _cmd_status(self, _arg: str) -> str:
         counts = await self._raw_repo.count_by_status()
         db_bytes = await self._db.db_size_bytes() if self._db else 0
         db_mb = db_bytes / (1024.0 * 1024.0)

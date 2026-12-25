@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from src.bot.replies import Buttons, reply_markup
 from src.pipeline.digest_synthesizer import split_telegram_html, strip_html_tags
 from src.redaction import redact_text
 
@@ -63,7 +64,7 @@ class TelegramClient:
         poll_t = self._poll_timeout if timeout is None else max(0, int(timeout))
         params: dict[str, Any] = {
             "timeout": poll_t,
-            "allowed_updates": '["message"]',
+            "allowed_updates": '["message", "callback_query"]',
         }
         if offset is not None:
             params["offset"] = offset
@@ -123,6 +124,41 @@ class TelegramClient:
         message_id = (resp.json().get("result") or {}).get("message_id")
         return message_id if isinstance(message_id, int) else None
 
+    async def edit_message(
+        self, chat_id: int, message_id: int, text: str, *, buttons: Buttons | None = None,
+        parse_mode: str | None = "HTML",
+    ) -> bool:
+        """Replace the text and buttons of one of the bot's own messages."""
+        body: dict[str, Any] = {
+            "chat_id": chat_id, "message_id": message_id, "text": text, "disable_web_page_preview": True}
+        if parse_mode:
+            body["parse_mode"] = parse_mode
+        markup = reply_markup(buttons or [])
+        if markup:
+            body["reply_markup"] = markup
+        resp = await self._call("editMessageText", json=body)
+        if resp is None:
+            return False
+        if resp.status_code == 400 and "message is not modified" in resp.text:
+            return True
+        if resp.status_code >= 400:
+            self._log_rejection("editMessageText", resp)
+            return False
+        return True
+
+    async def answer_callback(self, callback_id: str) -> None:
+        """Stop the loading animation of a pressed button."""
+        resp = await self._call("answerCallbackQuery", json={"callback_query_id": callback_id})
+        if resp is not None and resp.status_code >= 400:
+            self._log_rejection("answerCallbackQuery", resp)
+
+    async def set_commands(self, commands: list[tuple[str, str]]) -> None:
+        """Publish the command menu shown next to the input field."""
+        listed = [{"command": name, "description": description} for name, description in commands]
+        resp = await self._call("setMyCommands", json={"commands": listed})
+        if resp is not None and resp.status_code >= 400:
+            self._log_rejection("setMyCommands", resp)
+
     async def delete_message(self, chat_id: int, message_id: int) -> None:
         """Remove one of the bot's own notices; a leftover notice is harmless."""
         resp = await self._call("deleteMessage", json={"chat_id": chat_id, "message_id": message_id})
@@ -140,6 +176,7 @@ class TelegramClient:
         *,
         parse_mode: str | None,
         disable_web_page_preview: bool,
+        buttons: Buttons | None = None,
     ) -> bool:
         body: dict[str, Any] = {
             "chat_id": chat_id,
@@ -148,6 +185,9 @@ class TelegramClient:
         }
         if parse_mode:
             body["parse_mode"] = parse_mode
+        markup = reply_markup(buttons or [])
+        if markup:
+            body["reply_markup"] = markup
 
         resp = await self._call("sendMessage", json=body)
         if resp is None:
@@ -157,7 +197,7 @@ class TelegramClient:
             logger.warning("Telegram HTML rejected (400), retrying plain text")
             plain = strip_html_tags(text)[:4096]
             return await self._post_single_message(
-                chat_id, plain, parse_mode=None, disable_web_page_preview=disable_web_page_preview
+                chat_id, plain, parse_mode=None, disable_web_page_preview=disable_web_page_preview, buttons=buttons
             )
 
         if resp.status_code >= 400:
@@ -172,16 +212,18 @@ class TelegramClient:
         *,
         parse_mode: str | None = "HTML",
         disable_web_page_preview: bool = True,
+        buttons: Buttons | None = None,
     ) -> bool:
-        """Send text safely within Telegram's 4096-char ceiling with HTML 400 fallback."""
+        """Send text safely within Telegram's 4096-char ceiling; buttons go below the last part."""
         if len(text) > 3800:
             paragraphs = [p for p in text.split("\n\n") if p.strip()]
             chunks = split_telegram_html(paragraphs or [text], max_chars=3800)
         else:
             chunks = [text]
-        for chunk in chunks:
+        for number, chunk in enumerate(chunks, start=1):
             if not await self._post_single_message(
-                chat_id, chunk, parse_mode=parse_mode, disable_web_page_preview=disable_web_page_preview
+                chat_id, chunk, parse_mode=parse_mode, disable_web_page_preview=disable_web_page_preview,
+                buttons=buttons if number == len(chunks) else None,
             ):
                 return False  # sending the rest would leave a gap in the middle of the text
         return True
@@ -194,10 +236,12 @@ class TelegramClient:
         parse_mode: str | None = "HTML",
         start_at: int = 0,
         on_chunk_sent: Callable[[int], Awaitable[None]] | None = None,
+        buttons: Buttons | None = None,
     ) -> bool:
         """Send pre-split messages from start_at, stopping at the first failure."""
         for idx in range(max(0, int(start_at)), len(chunks)):
-            ok = await self.send_message(chat_id, chunks[idx], parse_mode=parse_mode)
+            ok = await self.send_message(
+                chat_id, chunks[idx], parse_mode=parse_mode, buttons=buttons if idx == len(chunks) - 1 else None)
             if not ok:
                 return False
             if on_chunk_sent is not None:
@@ -245,10 +289,12 @@ class TelegramClient:
         doc_filename: str = "",
         doc_caption: str = "",
         on_doc_sent: Callable[[], Awaitable[None]] | None = None,
+        buttons: Buttons | None = None,
     ) -> bool:
         """Send chunks then (optionally) the HTML attachment, resumable across ticks."""
         sent_ok = await self.send_chunks(
-            chat_id, chunks, parse_mode="HTML", start_at=start_at, on_chunk_sent=on_chunk_sent)
+            chat_id, chunks, parse_mode="HTML", start_at=start_at, on_chunk_sent=on_chunk_sent,
+            buttons=buttons)
         if not sent_ok:
             return False
         if doc_already_sent or not html_path:

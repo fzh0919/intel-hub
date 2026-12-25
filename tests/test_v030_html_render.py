@@ -313,7 +313,7 @@ class TestEndToEndSmoke(unittest.IsolatedAsyncioTestCase):
             edition="morning", target_date="2026-12-08",
             stories=[{"story_code": "M1", "topic": "headlines", "headline": "早报头条"}])
         joined = "\n".join(chunks)
-        self.assertIn("/ask M1", joined)
+        self.assertIn("M1 加上你的问题", joined)
         self.assertNotIn("/ask E1", joined)
 
     def test_font_subsetter_splits_display_and_body_charsets(self) -> None:

@@ -36,7 +36,7 @@ pipeline:
   # (none | minimal | low | medium | high | max). Leave commented out if unsure.
   # worker_reasoning_effort: "low"
   # synthesis_reasoning_effort: "high"
-  qa_web_mode: "always"  # always | auto | off (needs TAVILY_API_KEYS)
+  qa_web_mode: "auto"  # always | auto | off (needs TAVILY_API_KEYS)
   morning_tavily_budget: 6
   evening_tavily_budget: 44
   evening_stories_per_topic_min: 0

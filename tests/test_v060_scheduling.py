@@ -216,7 +216,7 @@ class FakeCommands:
     def is_slow(text: str) -> bool:
         return text.startswith("/ask")
 
-    async def dispatch_plan(self, text: str) -> CommandPlan:
+    async def dispatch_plan(self, text: str, context: Any = None) -> CommandPlan:
         if self.is_slow(text):
             await self.release.wait()
         return CommandPlan([f"answer {text}"])

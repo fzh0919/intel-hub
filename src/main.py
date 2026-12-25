@@ -204,6 +204,7 @@ class IntelHubApp:
             briefings=self.briefings,
             web_search=self.web_search,
             qa_web_mode=app_config.pipeline.qa_web_mode,
+            state=self.state_repo,
         )
         assert self.telegram_client is not None
         return BotHandler(

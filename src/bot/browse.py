@@ -1,0 +1,191 @@
+"""Read briefings and the archive without a model call: /today, /find, item details, /weekly (L5)."""
+
+from __future__ import annotations
+
+import html
+import re
+from typing import Any
+
+from src.bot.replies import Button, Buttons, CommandPlan, in_rows
+from src.common.date_window import find_date_window
+from src.common.schemas import ACTIVE_TOPICS, VALID_TOPICS
+from src.common.story_ref import parse_story_ref
+from src.common.time_utils import ms_to_uk_dt, now_utc_ms
+from src.pipeline.digest_synthesizer import TOPIC_LABELS, format_html_link, split_telegram_html
+
+_PAGE_SIZE = 6
+_EDITION_NAMES = {"morning": "早报", "evening": "晚报"}
+_PAGE_RE = re.compile(r"^p(\d{1,3})$")
+_MARKUP_RE = re.compile(r"\s*\[(?:#\d+|W\d+)\]|\*\*")
+
+
+def _esc(value: Any, limit: int = 300) -> str:
+    text = _MARKUP_RE.sub("", str(value or "")).strip()
+    return html.escape(text if len(text) <= limit else f"{text[: limit - 1]}…", quote=True)
+
+
+def _day(published_at_ms: Any) -> str:
+    moment = ms_to_uk_dt(int(published_at_ms))
+    return f"{moment.month}-{moment.day:02d}"
+
+
+def _folded(title: str, text: Any, limit: int) -> str:
+    """A section that Telegram shows collapsed until it is tapped."""
+    body = _esc(text, limit)
+    return f"<b>{title}</b>\n<blockquote expandable>{body}</blockquote>" if body else ""
+
+
+def story_buttons(stories: list[dict[str, Any]]) -> Buttons:
+    """One button per briefing item; each stays tied to its own issue."""
+    return in_rows(
+        (Button(str(story["story_code"]), f"/story {story['uk_date']} {story['story_code']}") for story in stories), 5)
+
+
+class Browser:
+    """Renders stored briefings and archive entries as chat messages with buttons."""
+
+    def __init__(self, query_service: Any, digest_repo: Any) -> None:
+        self._query = query_service
+        self._digest_repo = digest_repo
+
+    # --- Briefings --------------------------------------------------------------------
+
+    async def today(self, arg: str) -> CommandPlan:
+        """List the items of the latest day that has a briefing, newest issue first."""
+        topic = arg.strip().lower()
+        if topic and topic not in VALID_TOPICS:
+            return CommandPlan(["用法：<code>/today</code> 或 <code>/today finance</code>"])
+        stories = await self._query.list_latest_stories()
+        if not stories:
+            return CommandPlan(["还没有简报。可以发 <code>/digest run</code> 现在生成一份，或直接提问。"])
+        shown = [story for story in stories if not topic or story["topic"] == topic]
+        blocks: list[str] = []
+        for edition in dict.fromkeys(str(story["edition"]) for story in stories):
+            for name in ACTIVE_TOPICS:
+                rows = [s for s in shown if s["edition"] == edition and s["topic"] == name]
+                if rows:
+                    lines = [f"<code>{_esc(row['story_code'])}</code> {_esc(row['headline'])}" for row in rows]
+                    label = f"{_EDITION_NAMES.get(edition, edition)} · {TOPIC_LABELS[name]}"
+                    blocks.append(f"<b>{html.escape(label)}</b>\n" + "\n".join(lines))
+        if not blocks:
+            blocks.append("这一天的简报里没有这个主题的内容。")
+        topics = [Button("全部" if topic else "· 全部 ·", "/today")]
+        topics += [
+            Button(f"· {TOPIC_LABELS[name]} ·" if name == topic else TOPIC_LABELS[name], f"/today {name}")
+            for name in ACTIVE_TOPICS
+        ]
+        header = f"<b>简报 {html.escape(str(stories[0]['uk_date']))}</b>"
+        return CommandPlan(
+            split_telegram_html(blocks, header=header), buttons=[*story_buttons(shown), *in_rows(topics, 3)],
+            in_place=True)
+
+    async def story(self, arg: str) -> CommandPlan:
+        """Show one briefing item in full."""
+        ref = parse_story_ref(arg, now_utc_ms())
+        story = await self._query.get_story_for_deep_ask(ref.code, uk_date=ref.date) if ref else None
+        if ref is None or not story:
+            return CommandPlan(["没有找到这条内容。发送 /today 查看最新一期的编号。"])
+        edition = _EDITION_NAMES.get(str(story.get("edition")), "简报")
+        place = f"{edition} {story['uk_date']} · {story['story_code']}"
+        blocks = [
+            f"<b>{_esc(story.get('headline'))}</b>",
+            _esc(story.get("facts_text"), 1100),
+            _folded("各方说法", story.get("perspectives_text"), 700),
+            _folded("社区与专家", story.get("community_text"), 500),
+            self._sources(story),
+        ]
+        reference = f"{story['uk_date']} {story['story_code']}"
+        return CommandPlan(
+            split_telegram_html(blocks, header=f"<i>{html.escape(place)}</i>"),
+            buttons=[[Button("问最新进展", f"/ask {reference}"), Button("回到列表", "/today")]])
+
+    @staticmethod
+    def _sources(story: dict[str, Any]) -> str:
+        links: dict[str, str] = {}
+        for row in [*(story.get("linked_entries") or []), *(story.get("web_sources") or [])]:
+            url = str(row.get("url") or "")
+            if url and len(url) <= 300:
+                links.setdefault(url, str(row.get("title_zh") or row.get("title") or url)[:60])
+        lines = [f"• {format_html_link(title, url)}" for url, title in list(links.items())[:5]]
+        return "<b>来源</b>\n" + "\n".join(lines) if lines else ""
+
+    async def weekly(self) -> CommandPlan:
+        """Show the latest weekly review."""
+        review = await self._digest_repo.get_latest_weekly()
+        if not review:
+            return CommandPlan(["还没有周报，每周日生成。"])
+        lines = str(review["review_markdown"]).splitlines()
+        blocks = [html.escape(line.replace("**", ""), quote=True) for line in lines if line.strip()]
+        return CommandPlan(split_telegram_html(blocks, header=f"<b>周报 {html.escape(review['week_key'])}</b>"))
+
+    # --- Archive ----------------------------------------------------------------------
+
+    async def find(self, arg: str) -> CommandPlan:
+        """Search the archive by keyword, topic and period, one page at a time."""
+        words = arg.split()
+        page_match = _PAGE_RE.match(words[0]) if words else None
+        page = max(1, int(page_match.group(1))) if page_match else 1
+        words = words[1:] if page_match else words
+        topic = next((word.lower() for word in words if word.lower() in VALID_TOPICS), None)
+        text = " ".join(word for word in words if word.lower() not in VALID_TOPICS)
+        if not text and topic is None:
+            return CommandPlan([
+                "发关键词就能找旧闻，可以带上时间和主题：\n"
+                "<code>/find 英伟达</code>\n<code>/find 上周 关税</code>\n<code>/find 芯片 finance</code>"])
+        window, keywords = find_date_window(text, now_utc_ms())
+        total, rows = await self._query.find_entries(
+            keywords, topic=topic, since_ms=window.start_ms if window else None,
+            until_ms=window.end_ms - 1 if window else None, limit=_PAGE_SIZE, offset=(page - 1) * _PAGE_SIZE)
+        described = " · ".join(filter(None, [text, TOPIC_LABELS.get(topic) if topic else None]))
+        if not rows:
+            return CommandPlan([
+                f"没有找到「{_esc(described, 80)}」。可以换个说法、放宽时间，或直接把问题发给我。"], in_place=page > 1)
+        return self._result_page(text, topic, described, page=page, total=total, rows=rows)
+
+    @staticmethod
+    def _result_page(
+        text: str, topic: str | None, described: str, *, page: int, total: int, rows: list[dict[str, Any]]
+    ) -> CommandPlan:
+        first = (page - 1) * _PAGE_SIZE + 1
+        lines = [
+            f"{number}. {format_html_link(str(row['title_zh'])[:100], row.get('url'))}\n"
+            f"<i>{_day(row['published_at_ms'])} · {_esc(row.get('source_id'), 40)}</i>"
+            for number, row in enumerate(rows, start=first)
+        ]
+        buttons: Buttons = [[
+            Button(str(number), f"/entry {row['id']}") for number, row in enumerate(rows, start=first)]]
+
+        def _to(label: str, target: int, wanted: str | None) -> Button:
+            return Button(label, " ".join(filter(None, [f"/find p{target}", wanted, text])))
+
+        pages = (total + _PAGE_SIZE - 1) // _PAGE_SIZE
+        steps = [_to("‹ 上一页", page - 1, topic)] if page > 1 else []
+        steps += [_to("下一页 ›", page + 1, topic)] if page < pages else []
+        if topic is None:
+            filters = [_to(TOPIC_LABELS[name], 1, name) for name in ACTIVE_TOPICS]
+        else:
+            filters = [_to("不限主题", 1, None)] if text else []
+        buttons += [steps, *in_rows(filters, 2)]
+        footer = f"第 {page}/{pages} 页，点编号看摘要" if pages > 1 else "点编号看摘要"
+        if steps and not all(button.fits for button in steps):
+            footer = f"还有更多结果；关键词太长，无法翻页，缩短后再查。{footer}"
+        header = f"<b>「{_esc(described, 80)}」共 {total} 条</b>"
+        return CommandPlan(
+            split_telegram_html([*lines, f"<i>{footer}</i>"], header=header), buttons=buttons, in_place=True)
+
+    async def entry(self, arg: str) -> CommandPlan:
+        """Show the stored summary of one archive entry."""
+        number = arg.strip().lstrip("#")
+        entry = await self._query.get_entry_for_deep_ask(int(number)) if number.isdigit() else None
+        if not entry:
+            return CommandPlan(["没有找到这条记录。"])
+        claims = "\n".join(f"• {_esc(claim, 200)}" for claim in (entry.get("key_claims") or [])[:5])
+        meta = f"#{entry['id']} · {_day(entry['published_at_ms'])} · {entry.get('source_id') or ''}"
+        blocks = [
+            f"<b>{format_html_link(str(entry['title_zh']), entry.get('url'))}</b>",
+            _esc(entry.get("summary_zh"), 1500),
+            claims,
+        ]
+        return CommandPlan(
+            split_telegram_html(blocks, header=f"<i>{html.escape(meta)}</i>"),
+            buttons=[[Button("展开分析", f"/ask #{entry['id']}")]])

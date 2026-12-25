@@ -160,6 +160,12 @@ class FakeTelegram:
         return await self.send_chunks(chat_id, chunks, start_at=start_at, on_chunk_sent=on_chunk_sent)
 
 
+class EmptyStoryRepo:
+    async def list_stories_for_run(self, run_key: str) -> list[dict[str, Any]]:
+        _ = run_key
+        return []
+
+
 class FakeQueryService:
     def __init__(self, digest_repo: FakeDigestRepo) -> None:
         self._digest_repo = digest_repo
@@ -167,6 +173,10 @@ class FakeQueryService:
 
     async def get_latest_digest(self, uk_date: str | None = None) -> dict[str, Any] | None:
         return await self._digest_repo.get_digest(uk_date)
+
+    async def list_issue_stories(self, run_key: str) -> list[dict[str, Any]]:
+        _ = run_key
+        return []
 
     async def get_story_for_deep_ask(self, story_code: str, *, uk_date: str | None = None) -> dict[str, Any]:
         self.story_calls.append((story_code, uk_date))
@@ -261,7 +271,7 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
             morning_calls: list[dict[str, Any]] = []
             evening_calls: list[dict[str, Any]] = []
             weekly_calls: list[dict[str, Any]] = []
-            story_sentinel = object()
+            story_sentinel = EmptyStoryRepo()
             web_sentinel = object()
 
             async def fake_morning(**kwargs: Any) -> dict[str, Any]:
@@ -333,7 +343,7 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
                 return {"status": "empty", "week_key": "2026-W50", "telegram_chunks": []}
 
             scheduler = _scheduler(
-                tmp_path, repo, tg=None, story_repo=object(), web_search=object(), heartbeat_calls=heartbeats
+                tmp_path, repo, tg=None, story_repo=EmptyStoryRepo(), web_search=object(), heartbeat_calls=heartbeats
             )
             with (
                 patch("src.briefing_service.run_morning_brief", fake_morning),
@@ -389,7 +399,7 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
                 return {"status": "empty", "week_key": "2026-W50", "telegram_chunks": []}
 
             scheduler = _scheduler(
-                tmp_path, repo, tg=tg, story_repo=object(), web_search=object(), heartbeat_calls=heartbeats
+                tmp_path, repo, tg=tg, story_repo=EmptyStoryRepo(), web_search=object(), heartbeat_calls=heartbeats
             )
             with (
                 patch("src.briefing_service.run_morning_brief", fake_morning),
@@ -409,7 +419,7 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
             repo = FakeDigestRepo()
             heartbeats: list[Path] = []
             weekly_calls: list[dict[str, Any]] = []
-            story_sentinel = object()
+            story_sentinel = EmptyStoryRepo()
 
             async def fake_morning(**kwargs: Any) -> dict[str, Any]:
                 _ = kwargs
@@ -467,7 +477,7 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
                 return {"status": "empty", "week_key": "2026-W50", "telegram_chunks": []}
 
             scheduler = _scheduler(
-                tmp_path, repo, tg=None, story_repo=object(), web_search=object(),
+                tmp_path, repo, tg=None, story_repo=EmptyStoryRepo(), web_search=object(),
                 heartbeat_calls=heartbeats, ops=ops,
             )
             with (
@@ -506,7 +516,7 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
                 return {"status": "empty", "week_key": "2026-W50", "telegram_chunks": []}
 
             scheduler = _scheduler(
-                tmp_path, repo, tg=None, story_repo=object(), web_search=object(),
+                tmp_path, repo, tg=None, story_repo=EmptyStoryRepo(), web_search=object(),
                 heartbeat_calls=heartbeats, ops=ops, config=config,
             )
             with (
@@ -529,7 +539,7 @@ class SchedulerWiringTests(unittest.IsolatedAsyncioTestCase):
             tmp_path = Path(tmp)
             heartbeats: list[Path] = []
             scheduler = _scheduler(
-                tmp_path, FakeDigestRepo(), tg=None, story_repo=object(),
+                tmp_path, FakeDigestRepo(), tg=None, story_repo=EmptyStoryRepo(),
                 web_search=object(), heartbeat_calls=heartbeats,
             )
 
@@ -576,7 +586,7 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_digest_run_am_and_pm_dispatch_morning_and_evening(self) -> None:
         repo = FakeDigestRepo()
-        story_sentinel = object()
+        story_sentinel = EmptyStoryRepo()
         config = PipelineConfig(
             morning_window_hours=14,
             morning_tavily_budget=5,
@@ -700,8 +710,8 @@ class BotWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(collector.add_calls, [("https://example.com/x", "politics")])
         self.assertIn("politics", added)
 
-        help_text = commands._help_text()
-        for token in ("headlines", "politics", "finance", "tech_ai", "/ask E1", "/ask M1", "/digest am|pm"):
+        help_text = (await commands.dispatch("/help"))[0]
+        for token in ("/today", "/find", "/weekly", "/sources", "12-18 晚 E6", "/digest am|pm"):
             self.assertIn(token, help_text)
 
 

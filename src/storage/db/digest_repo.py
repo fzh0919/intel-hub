@@ -196,6 +196,12 @@ class DigestRepo:
             row = conn.execute("SELECT * FROM weekly_reviews WHERE week_key = ?", (week_key,)).fetchone()
         return dict(row) if row else None
 
+    async def get_latest_weekly(self) -> dict[str, Any] | None:
+        """Return the newest weekly review."""
+        async with self.db.read_conn() as conn:
+            row = conn.execute("SELECT * FROM weekly_reviews ORDER BY week_key DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
     async def get_latest_unsent_weekly(self) -> dict[str, Any] | None:
         """Return the newest weekly review that still needs Telegram delivery."""
         async with self.db.read_conn() as conn:

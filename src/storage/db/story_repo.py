@@ -186,6 +186,18 @@ class StoryRepo:
             ).fetchall()
         return [_hydrate(row) for row in rows]
 
+    async def list_latest_day(self) -> list[dict[str, Any]]:
+        """Return all stories of the latest day that has any, newest issue first."""
+        async with self.db.read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM digest_stories
+                WHERE uk_date = (SELECT MAX(uk_date) FROM digest_stories)
+                ORDER BY run_key DESC, CAST(SUBSTR(story_code, 2) AS INTEGER), story_code
+                """
+            ).fetchall()
+        return [_hydrate(row) for row in rows]
+
     async def get_story_by_ref(self, ref: str) -> dict[str, Any] | None:
         """Fetch a hydrated story by its `<run_key>:<story_code>` reference."""
         run_key, sep, code = ref.strip().partition(":")

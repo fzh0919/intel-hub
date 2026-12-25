@@ -544,5 +544,5 @@ def render_concise_telegram_chunks(*, edition: str, target_date: str, stories: l
                 lines.append(f"• <code>[{ask}]</code> {_esc(story.get('headline'))}{arrow}")
         blocks.append("\n".join(lines))
     sample_code = "M1" if edition == "morning" else "E1"
-    blocks.append(f"<i>📎 完整排版与图表见下方离线网页附件 · 回复 /ask {sample_code} 可追问详情</i>")
+    blocks.append(f"<i>📎 完整排版与图表见下方离线网页附件 · 点下方编号看详情，或发“{sample_code} 加上你的问题”追问</i>")
     return _pack(blocks, header, 3800)

@@ -199,7 +199,7 @@ class PipelineConfig(BaseModel):
     llm_peak_windows_utc: list[PeakWindowConfig] = Field(default_factory=list)
     worker_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "max"] | None = None
     synthesis_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "max"] | None = None
-    qa_web_mode: Literal["always", "auto", "off"] = "always"
+    qa_web_mode: Literal["always", "auto", "off"] = "auto"
     prompt_version: str = PROMPT_VERSION
 
     @model_validator(mode="after")

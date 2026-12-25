@@ -178,6 +178,10 @@ class _FakeQueryService:
             return next((r for r in self._rows if r["uk_date"] == uk_date), None)
         return self._rows[0] if self._rows else None
 
+    async def list_issue_stories(self, run_key: str) -> list[dict[str, Any]]:
+        _ = run_key
+        return []
+
 
 class _FakeDigestRepo:
     def __init__(self, rows: list[dict[str, Any]]) -> None:

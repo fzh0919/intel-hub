@@ -8,6 +8,8 @@ import time
 from collections.abc import Callable
 from typing import Any, Literal
 
+from src.bot.browse import story_buttons
+from src.bot.replies import Buttons
 from src.briefing_preview import PreviewDigestRepo, PreviewStoryRepo
 from src.common.time_utils import ms_to_uk_date, ms_to_uk_dt, now_utc_ms
 from src.config import EnvSettings, PipelineConfig
@@ -227,6 +229,7 @@ class BriefingService:
     async def _send(
         self, *, date: str, chunks: list[str], html_path: str | None, start_at: int = 0,
         doc_already_sent: bool = False, on_chunk_sent: Any = None, on_doc_sent: Any = None,
+        buttons: Buttons | None = None,
     ) -> bool:
         if self._tg is None:
             return True
@@ -240,6 +243,7 @@ class BriefingService:
             doc_filename=f"intel-hub-{date}.html",
             doc_caption=f"Intel Hub · {date}",
             on_doc_sent=on_doc_sent,
+            buttons=buttons,
         )
 
     async def _deliver(self, res: dict[str, Any]) -> dict[str, Any]:
@@ -262,7 +266,8 @@ class BriefingService:
         res["telegram_sent"] = await self._send(
             date=date, chunks=chunks, html_path=html_path,
             start_at=min(int(res.get("sent_chunks") or 0), len(chunks)),
-            doc_already_sent=doc_already_sent, on_chunk_sent=_progress, on_doc_sent=_doc_sent)
+            doc_already_sent=doc_already_sent, on_chunk_sent=_progress, on_doc_sent=_doc_sent,
+            buttons=story_buttons(await self._story_repo.list_stories_for_run(date)) if self._story_repo else None)
         if res["telegram_sent"]:
             await self._digest_repo.mark_digest_sent(
                 date, self._now_ms_fn(), len(chunks),

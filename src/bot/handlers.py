@@ -6,9 +6,12 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
-from typing import Any, Protocol
+from dataclasses import dataclass, field
+from typing import Any
 
-from src.bot.commands import BotCommands, CommandPlan
+from src.bot.commands import BOT_MENU, BotCommands
+from src.bot.conversation import StateStore
+from src.bot.replies import CommandPlan, RequestContext
 from src.bot.telegram_client import TelegramClient, TelegramConflictError
 from src.common.time_utils import now_utc_ms
 from src.redaction import redact_text
@@ -18,17 +21,19 @@ logger = logging.getLogger(__name__)
 _MAX_SLOW_REQUESTS = 2
 _ACK_AFTER_SEC = 0.8
 _TYPING_EVERY_SEC = 4.0
+_CANCEL_HINT = "…（/cancel 可停止）"
 _LAST_UPDATE_KEY = "telegram_last_update"
 # Telegram may restart its numbering after a quiet week, so an old saved position is not trusted.
 _SAVED_UPDATE_MAX_AGE_MS = 6 * 86_400_000
 
 
-class StateStore(Protocol):
-    """Small persistent key/value store."""
+@dataclass(slots=True)
+class _Request:
+    """A typed message, or a pressed button together with the message it sits below."""
 
-    async def get(self, key: str) -> str | None: ...
-
-    async def set(self, key: str, value: str) -> None: ...
+    text: str
+    context: RequestContext = field(default_factory=RequestContext)
+    button_message_id: int | None = None
 
 
 class BotHandler:
@@ -61,12 +66,12 @@ class BotHandler:
         self._slow_tasks: set[asyncio.Task[bool]] = set()
 
     def is_authorized(self, update: dict[str, Any]) -> bool:
-        """Accept ONLY messages where both chat.id and from.id match TELEGRAM_CHAT_ID."""
-        msg = update.get("message")
-        if not isinstance(msg, dict):
+        """Accept ONLY messages and button presses whose chat and sender both match TELEGRAM_CHAT_ID."""
+        event = update.get("message") or update.get("callback_query")
+        if not isinstance(event, dict):
             return False
-        chat = msg.get("chat") or {}
-        sender = msg.get("from") or {}
+        chat = (event.get("chat") or (event.get("message") or {}).get("chat")) or {}
+        sender = event.get("from") or {}
         try:
             chat_id = int(chat["id"])
             from_id = int(sender["id"])
@@ -74,29 +79,42 @@ class BotHandler:
             return False
         return chat_id == self._allowed_chat_id and from_id == self._allowed_chat_id
 
-    async def _send_plan(self, plan: CommandPlan) -> bool:
-        """Send a command plan's chunks and optional HTML document attachment."""
+    async def _send_plan(self, plan: CommandPlan, *, button_message_id: int | None) -> bool:
+        """Send a command plan, or update the message whose button asked for it."""
         if not plan.chunks and not plan.html_path:
             return True
+        if plan.in_place and button_message_id is not None and len(plan.chunks) == 1:
+            if await self._tg.edit_message(
+                self._allowed_chat_id, button_message_id, plan.chunks[0], buttons=plan.buttons):
+                return True
         return await self._tg.deliver_digest(
-            self._allowed_chat_id, chunks=plan.chunks, html_path=plan.html_path, doc_filename=plan.doc_filename)
+            self._allowed_chat_id, chunks=plan.chunks, html_path=plan.html_path,
+            doc_filename=plan.doc_filename, buttons=plan.buttons)
 
     async def handle_update(self, update: dict[str, Any]) -> bool:
         """Process one Telegram update to completion; silently drop unauthorized updates."""
-        text = self._authorized_text(update)
-        if text is None:
+        request = self._read_request(update)
+        if request is None:
             return False
-        return await self._answer(text) if text else True
+        return await self._answer(request) if request.text else True
 
-    def _authorized_text(self, update: dict[str, Any]) -> str | None:
+    def _read_request(self, update: dict[str, Any]) -> _Request | None:
         if not self.is_authorized(update):
             logger.warning("Dropped unauthorized Telegram update_id=%s", update.get("update_id"))
             return None
-        return str(update["message"].get("text") or "").strip()
+        press = update.get("callback_query")
+        if press:
+            return _Request(
+                str(press.get("data") or "").strip(), button_message_id=press["message"].get("message_id"))
+        message = update["message"]
+        replied_to = message.get("reply_to_message") or {}
+        context = RequestContext(replied_to=str(replied_to.get("text") or ""))
+        return _Request(str(message.get("text") or "").strip(), context)
 
-    async def _answer(self, text: str) -> bool:
+    async def _answer(self, request: _Request) -> bool:
         try:
-            if not await self._send_plan(await self._commands.dispatch_plan(text)):
+            plan = await self._commands.dispatch_plan(request.text, request.context)
+            if not await self._send_plan(plan, button_message_id=request.button_message_id):
                 logger.warning("Telegram delivery failed for a command reply")
                 return False
             return True
@@ -118,18 +136,25 @@ class BotHandler:
 
     # --- Slow requests ----------------------------------------------------------------
 
-    async def _show_progress(self) -> None:
-        """Acknowledge after a moment, then keep the typing indicator on; clean up when cancelled."""
+    async def _show_progress(self, stages: asyncio.Queue[str]) -> None:
+        """Acknowledge after a moment, then show each stage; remove the notice when cancelled."""
         notice: asyncio.Task[int | None] | None = None
         try:
             await asyncio.sleep(_ACK_AFTER_SEC)
-            queued = "，前面还有请求在处理" if self._slow_slots.locked() else ""
-            notice = asyncio.create_task(self._tg.send_status(
-                self._allowed_chat_id, f"收到，正在处理{queued}。发送 /cancel 可以停止。"))
+            stage = "收到，前面还有请求在处理" if self._slow_slots.locked() else "收到，正在处理"
+            while not stages.empty():
+                stage = stages.get_nowait()
+            notice = asyncio.create_task(self._tg.send_status(self._allowed_chat_id, f"{stage}{_CANCEL_HINT}"))
             await asyncio.shield(notice)
             while True:
                 await self._tg.send_typing(self._allowed_chat_id)
-                await asyncio.sleep(_TYPING_EVERY_SEC)
+                try:
+                    stage = await asyncio.wait_for(stages.get(), timeout=_TYPING_EVERY_SEC)
+                except TimeoutError:
+                    continue
+                notice_id = notice.result()
+                if notice_id is not None:
+                    await self._tg.edit_message(self._allowed_chat_id, notice_id, f"{stage}{_CANCEL_HINT}")
         finally:
             # The answer may arrive while the notice is still being sent: wait for its id, then remove it.
             notice_id = await notice if notice is not None else None
@@ -137,18 +162,20 @@ class BotHandler:
                 await self._tg.delete_message(self._allowed_chat_id, notice_id)
 
     @asynccontextmanager
-    async def _progress(self) -> AsyncIterator[None]:
-        task = asyncio.create_task(self._show_progress(), name="intel-hub-bot-progress")
+    async def _progress(self, context: RequestContext) -> AsyncIterator[None]:
+        stages: asyncio.Queue[str] = asyncio.Queue()
+        context.on_stage = stages.put_nowait
+        task = asyncio.create_task(self._show_progress(stages), name="intel-hub-bot-progress")
         try:
             yield
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def _answer_slow(self, text: str) -> bool:
-        async with self._progress():
+    async def _answer_slow(self, request: _Request) -> bool:
+        async with self._progress(request.context):
             async with self._slow_slots:
-                return await self._answer(text)
+                return await self._answer(request)
 
     async def _cancel_slow(self) -> None:
         running = [task for task in self._slow_tasks if not task.done()]
@@ -159,17 +186,21 @@ class BotHandler:
 
     async def _accept_update(self, update: dict[str, Any]) -> None:
         """Answer quick commands right away and hand slow ones to a background task."""
-        text = self._authorized_text(update)
-        if not text:
+        request = self._read_request(update)
+        if request is None:
             return
-        if text.split()[0].split("@", 1)[0].lower() == "/cancel":
+        if "callback_query" in update:
+            await self._tg.answer_callback(str(update["callback_query"].get("id") or ""))
+        if not request.text:
+            return
+        if request.text.split()[0].split("@", 1)[0].lower() == "/cancel":
             await self._cancel_slow()
-        elif self._commands.is_slow(text):
-            task = asyncio.create_task(self._answer_slow(text), name="intel-hub-bot-request")
+        elif self._commands.is_slow(request.text):
+            task = asyncio.create_task(self._answer_slow(request), name="intel-hub-bot-request")
             self._slow_tasks.add(task)
             task.add_done_callback(self._slow_tasks.discard)
         else:
-            await self._answer(text)
+            await self._answer(request)
 
     # --- Polling ----------------------------------------------------------------------
 
@@ -208,6 +239,7 @@ class BotHandler:
         return True
 
     async def _poll_loop(self) -> None:
+        await self._tg.set_commands(BOT_MENU)
         while not self._stop_event.is_set():
             wait_sec = self._poll_interval
             if self._on_alive is not None:

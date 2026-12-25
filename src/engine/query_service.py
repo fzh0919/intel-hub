@@ -26,6 +26,7 @@ _QUESTION_FILLER_RE = re.compile(
 )
 # A question that names only a period is answered from this many of its entries.
 _PERIOD_POOL = 200
+_LOOSE_POOL = 30
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]{2,}")
 
@@ -273,6 +274,29 @@ class QueryService:
 
         scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
         return [row[2] for row in scored[:top_k]]
+
+    async def find_entries(
+        self, keywords: str, *, topic: str | None = None, since_ms: int | None = None,
+        until_ms: int | None = None, limit: int = 6, offset: int = 0,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Page through entries that match every keyword, or else through those that match any."""
+        total, rows = await self.intel_repo.query_intel(
+            q=keywords, topic=topic, since_ms=since_ms, until_ms=until_ms, limit=limit, offset=offset)
+        if total or not keywords:
+            return total, rows
+        loose = await self.intel_repo.search_fts_or_like(
+            self._expand_aliases_in_query(keywords), limit=_LOOSE_POOL, since_ms=since_ms,
+            until_ms=until_ms + 1 if until_ms is not None else None)
+        matching = [row for row in loose if topic is None or row["topic"] == topic]
+        return len(matching), matching[offset : offset + limit]
+
+    async def list_latest_stories(self) -> list[dict[str, Any]]:
+        """Return the items of the latest day with a briefing, newest issue first."""
+        return await self.story_repo.list_latest_day() if self.story_repo is not None else []
+
+    async def list_issue_stories(self, run_key: str) -> list[dict[str, Any]]:
+        """Return the items of one issue."""
+        return await self.story_repo.list_stories_for_run(run_key) if self.story_repo is not None else []
 
     async def get_entry_for_deep_ask(self, intel_id: int) -> dict[str, Any] | None:
         """Load one intel entry with its full raw_text/comments for /ask #<id>."""
