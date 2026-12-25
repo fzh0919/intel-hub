@@ -14,8 +14,8 @@ from src.common.schemas import MapChunkResult, NormalizedEntity, TriageResult
 from src.config import EnvSettings
 from src.engine.rate_limiter import RateLimiter
 from src.pipeline.digest_synthesizer import run_daily_digest, strip_html_tags
-from src.pipeline.extractor import deterministic_reduce_fallback, run_extraction, split_into_chunks
-from src.pipeline.llm_client import LLMClient, SchemaValidationError, TransientLLMError, UpstreamThrottleError
+from src.pipeline.extractor import run_extraction, split_into_chunks
+from src.pipeline.llm_client import LLMClient, TransientLLMError, UpstreamThrottleError
 from src.pipeline.prompts import build_digest_prompts, build_triage_prompts
 from src.pipeline.qa_agent import answer_question
 from src.pipeline.weekly_meta import run_weekly_meta

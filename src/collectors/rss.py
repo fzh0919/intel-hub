@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 
 import feedparser
@@ -144,7 +144,7 @@ class RssCollector(BaseCollector):
             raw_text=cleaned,
         )
 
-    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncIterator[CollectedItem]:
+    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncGenerator[CollectedItem]:
         if not source.url:
             raise FetchError(f"RSS source '{source.source_id}' missing url", permanent=True)
         entries = await fetch_feed_entries(self._client, self._feeds, source, source.url)

@@ -7,7 +7,7 @@ import logging
 import random
 import re
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -240,7 +240,7 @@ class YouTubeCollector(BaseCollector):
         url_hash = hash_canonical_url(f"https://www.youtube.com/watch?v={video_id}")
         return bool(self._exists_fn is not None and url_hash and await self._exists_fn(url_hash))
 
-    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncIterator[CollectedItem]:
+    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncGenerator[CollectedItem]:
         feed_url = self._feed_url(source)
         attempts = 0
         succeeded = False

@@ -152,7 +152,7 @@ The code was written by AI coding agents under my direction; I did not write it 
 
 ```bash
 uv venv --python 3.12.13
-uv pip install -r requirements.txt
+uv pip install --require-hashes -r requirements.lock
 python -m compileall -q src tests
 python -m unittest discover -s tests -p "test_*.py"
 python scripts/audit_arch.py

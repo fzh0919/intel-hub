@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +46,7 @@ class ScriptedCollector(BaseCollector):
         self.peak = 0
         self.same_host_overlap = False
 
-    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncIterator[CollectedItem]:
+    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncGenerator[CollectedItem]:
         host = str(source.url)
         self.same_host_overlap |= host in self.active
         self.active.append(host)

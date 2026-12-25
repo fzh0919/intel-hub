@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -269,7 +269,7 @@ class RedditHnCollector(BaseCollector):
             logger.warning("Reddit comment fetch failed for %s: %s", post_id, exc)
         return [], False
 
-    async def _collect_reddit(self, source: SourceConfig, ts_ms: int) -> AsyncIterator[CollectedItem]:
+    async def _collect_reddit(self, source: SourceConfig, ts_ms: int) -> AsyncGenerator[CollectedItem]:
         if not source.subreddit:
             raise FetchError(f"Reddit source '{source.source_id}' missing subreddit", permanent=True)
         base_url, headers = await self._reddit_request_context()
@@ -347,7 +347,7 @@ class RedditHnCollector(BaseCollector):
             logger.warning("HN item fetch failed for %s: %s", obj_id, exc)
             return op_text, [], False
 
-    async def _collect_hn(self, source: SourceConfig, ts_ms: int) -> AsyncIterator[CollectedItem]:
+    async def _collect_hn(self, source: SourceConfig, ts_ms: int) -> AsyncGenerator[CollectedItem]:
         feed_url = source.url or f"https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage={source.limit}"
         payload = await self._get_json(feed_url)
         hits = list(payload.get("hits") or [])[: source.limit]
@@ -398,7 +398,7 @@ class RedditHnCollector(BaseCollector):
                 raw_text=raw_text,
             )
 
-    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncIterator[CollectedItem]:
+    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncGenerator[CollectedItem]:
         if source.source_type == "reddit":
             items = self._collect_reddit(source, now_ms)
         elif source.source_type == "hn":

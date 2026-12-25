@@ -6,9 +6,11 @@ import hmac
 import logging
 import time
 from collections import deque
-from typing import Any, Awaitable, Callable, Iterable, Literal, TypeVar
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from typing import Any, Literal, TypeVar
 
 from aiohttp import web
+from aiohttp.typedefs import Middleware
 from pydantic import BaseModel, ValidationError
 
 from src.redaction import redact_text
@@ -16,7 +18,7 @@ from src.redaction import redact_text
 logger = logging.getLogger(__name__)
 
 AuthScope = Literal["ingest", "read"]
-Handler = Callable[[web.Request], Awaitable[web.Response]]
+Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 TModel = TypeVar("TModel", bound=BaseModel)
 
 
@@ -86,7 +88,7 @@ def resolve_required_scope(path: str) -> AuthScope | Literal["public"]:
     return "read"
 
 
-def create_error_middleware(secrets: Iterable[str] = (), ops_notifier: Any = None) -> web.Middleware:
+def create_error_middleware(secrets: Iterable[str] = (), ops_notifier: Any = None) -> Middleware:
     """Convert ApiError and unexpected failures into standard error envelopes."""
     secret_tuple = tuple(secrets)
 
@@ -119,7 +121,7 @@ def create_error_middleware(secrets: Iterable[str] = (), ops_notifier: Any = Non
     return error_middleware
 
 
-def create_auth_middleware(authenticator: TokenAuthenticator) -> web.Middleware:
+def create_auth_middleware(authenticator: TokenAuthenticator) -> Middleware:
     """Enforce split Bearer scope on /api/v1/* except /api/v1/health."""
 
     @web.middleware
@@ -168,7 +170,7 @@ async def parse_json_body(
     except ValidationError as exc:
         if _is_oversize_validation_error(exc):
             raise ApiError(413, "PAYLOAD_TOO_LARGE", "Text exceeds 200,000 chars or batch exceeds 50 items") from exc
-        first = exc.errors()[0] if exc.errors() else {}
+        first: Mapping[str, Any] = exc.errors()[0] if exc.errors() else {}
         loc = ".".join(str(part) for part in first.get("loc", ()))
         msg = first.get("msg", "Invalid JSON payload")
         detail = f"{loc}: {msg}" if loc else msg

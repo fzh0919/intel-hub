@@ -102,7 +102,7 @@ async def _prior_story_context(
     if not ref or not item.major_turn:
         return None
     found = next((row for row in memory if str(row.get("ref") or "") == ref), None)
-    prior = dict(found) if found else {"ref": ref}
+    prior: dict[str, Any] = dict(found) if found else {"ref": ref}
     getter = getattr(story_repo, "get_story_by_ref", None) if story_repo is not None else None
     if callable(getter):
         try:

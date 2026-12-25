@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from src.common.schemas import TOPIC_FALLBACK, CollectedItem, IngestItemRequest
@@ -22,7 +23,8 @@ class RawRepoProtocol(Protocol):
         content_hash: str | None,
     ) -> tuple[int, str] | None: ...
 
-    async def insert_raw(self, **kwargs: Any) -> int: ...
+    @property
+    def insert_raw(self) -> Callable[..., Awaitable[int]]: ...
 
 
 def _extract_item_fields(

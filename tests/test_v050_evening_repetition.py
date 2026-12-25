@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import unittest
-from collections import Counter
 from typing import Any
 
 from src.common.schemas import ACTIVE_TOPICS, BriefStorySummary, EveningStoryPlanItem

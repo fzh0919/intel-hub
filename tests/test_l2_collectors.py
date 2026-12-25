@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import socket
 import tempfile
 import unittest
@@ -28,7 +27,7 @@ from src.collectors.url_fetcher import (
     safe_get_with_redirects,
     validate_public_url,
 )
-from src.collectors.youtube import YouTubeCollector, serialize_transcript
+from src.collectors.youtube import YouTubeCollector
 from src.config import SourceConfig
 from src.engine.dedup import DedupService
 from src.storage.db.core import IntelDatabase

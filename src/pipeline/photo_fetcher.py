@@ -9,7 +9,7 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import httpx
 from bs4 import BeautifulSoup
@@ -105,9 +105,11 @@ def _figure_ref(soup: BeautifulSoup, base_url: str, article_label: str) -> dict[
 
 def _meta_ref(soup: BeautifulSoup, base_url: str, article_label: str) -> list[dict[str, str]]:
     refs: list[dict[str, str]] = []
-    for attrs, alt_attrs in (
-            ({"property": "og:image"}, {"property": "og:image:alt"}),
-            ({"name": "twitter:image"}, {"name": "twitter:image:alt"})):
+    specs: tuple[tuple[dict[str, Any], dict[str, Any]], ...] = (
+        ({"property": "og:image"}, {"property": "og:image:alt"}),
+        ({"name": "twitter:image"}, {"name": "twitter:image:alt"}),
+    )
+    for attrs, alt_attrs in specs:
         meta = soup.find("meta", attrs=attrs)
         if meta is None:
             continue

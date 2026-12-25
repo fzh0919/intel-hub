@@ -10,6 +10,7 @@ from __future__ import annotations
 import html
 import logging
 import re
+from collections.abc import Sequence
 from html import escape as _html_escape
 from pathlib import Path
 from typing import Any
@@ -244,7 +245,7 @@ async def render_morning_issue(
     embed_fonts: bool,
     archive: Any,
     fallback_chunks: list[str],
-    degraded_topics: list[str] = (),
+    degraded_topics: Sequence[str] = (),
     bilingual_enabled: bool = False,
     llm_client: Any | None = None,
     concurrency: int = 3,
@@ -282,7 +283,7 @@ async def render_evening_issue(
     embed_fonts: bool,
     archive: Any,
     fallback_chunks: list[str],
-    degraded_topics: list[str] = (),
+    degraded_topics: Sequence[str] = (),
     photos_by_code: dict[str, dict[str, Any]] | None = None,
     bilingual_enabled: bool = False,
     llm_client: Any | None = None,

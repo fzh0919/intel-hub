@@ -68,7 +68,7 @@ def _extract_published_ms(soup: BeautifulSoup) -> int | None:
     jsonld_ms = _extract_jsonld_date(soup)
     if jsonld_ms is not None:
         return jsonld_ms
-    meta_specs = (
+    meta_specs: tuple[dict[str, Any], ...] = (
         {"property": "article:published_time"},
         {"name": "pubdate"},
         {"name": "publishdate"},

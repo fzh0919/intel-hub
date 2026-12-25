@@ -8,7 +8,7 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). Se
 
 ```bash
 uv venv --python 3.12.13
-uv pip install -r requirements.txt
+uv pip install --require-hashes -r requirements.lock
 ```
 
 To run the service locally, copy the templates and fill them in (see [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md)):

@@ -258,7 +258,7 @@ async def verify_morning_headlines(
 ) -> list[dict[str, Any]]:
     """Lightly verify up to max_calls distinct overnight headlines for breaking updates."""
     limit = max(0, int(max_calls))
-    if not _is_enabled(web_search) or limit <= 0:
+    if web_search is None or not _is_enabled(web_search) or limit <= 0:
         return []
 
     headlines: list[str] = []

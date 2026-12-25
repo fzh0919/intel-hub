@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from src.pipeline.html_blocks import (
@@ -508,7 +509,7 @@ def _pack(blocks: list[str], header: str, max_chars: int) -> list[str]:
     return pages
 
 def render_concise_telegram_chunks(*, edition: str, target_date: str, stories: list[dict[str, Any]],
-                                   degraded_topics: list[str] = ()) -> list[str]:
+                                   degraded_topics: Sequence[str] = ()) -> list[str]:
     """Build the concise Telegram index message (auto-splitting at 3800 chars)."""
     label = "晨报速览" if edition == "morning" else "深度晚报"
     when = "07:15 UK" if edition == "morning" else "20:00 UK"

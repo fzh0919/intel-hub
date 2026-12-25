@@ -43,6 +43,8 @@ _SYNTHESIS_STAGES = frozenset(
 class TransientLLMError(RuntimeError):
     """Raised on 429/5xx/network outages; must NOT increment raw_items.retry_count."""
 
+    retry_after: float | None = None
+
 
 class UpstreamThrottleError(TransientLLMError):
     """Raised when provider sends a long Retry-After window."""
@@ -205,7 +207,7 @@ class LLMClient:
             if stage != "html_translate": self._rate_limiter.set_cooldown(capped)
             raise UpstreamThrottleError(f"HTTP 429 Retry-After={capped:.0f}s")
         err = TransientLLMError(f"HTTP {resp.status_code}")
-        setattr(err, "retry_after", retry_after)
+        err.retry_after = retry_after
         raise err
 
     async def _post_with_param_fallbacks(
@@ -313,7 +315,7 @@ class LLMClient:
                 last_exc = exc
                 if attempt == 2:
                     break
-                retry_after = getattr(exc, "retry_after", None)
+                retry_after = exc.retry_after
                 base_wait = retry_after if retry_after is not None else _BACKOFF_SCHEDULE[attempt]
                 delay = min(300.0, float(base_wait) * self._jitter_fn(0.75, 1.25))
                 logger.warning("LLM transient error (%s), backing off %.2fs", exc, delay)
@@ -381,13 +383,14 @@ class LLMClient:
         try:
             return self._validate_schema(content, schema_cls)
         except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+            error: Exception = exc
             cleaned = strip_code_fences(content)
             start, end = cleaned.find("{"), cleaned.rfind("}")
             if start != -1 and end > start:
                 try:
                     return self._validate_schema(cleaned[start : end + 1], schema_cls)
                 except (json.JSONDecodeError, ValidationError, ValueError) as inner:
-                    exc = inner
+                    error = inner
             raise SchemaValidationError(
-                f"Schema validation failed ({stage}, finish={finish_reason}, len={len(content)}): {exc}"
-            ) from exc
+                f"Schema validation failed ({stage}, finish={finish_reason}, len={len(content)}): {error}"
+            ) from error

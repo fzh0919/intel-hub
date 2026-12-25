@@ -5,7 +5,7 @@ from __future__ import annotations
 import calendar
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from typing import Any
 
 from src.common.schemas import TOPIC_FALLBACK, VALID_TOPICS, CollectedItem, TopicType
@@ -102,7 +102,7 @@ class BaseCollector(ABC):
     """Abstract interface for L2 pure-text source collectors."""
 
     @abstractmethod
-    def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncIterator[CollectedItem]:
+    def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncGenerator[CollectedItem]:
         """Yield items one by one, so that each can be stored before the next is fetched."""
 
     async def commit(self, source: SourceConfig) -> None:

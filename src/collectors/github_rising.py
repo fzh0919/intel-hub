@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import timedelta
 from typing import Any
 from urllib.parse import quote_plus
@@ -108,7 +108,7 @@ class GitHubRisingCollector(BaseCollector):
             raw_text=raw_text,
         )
 
-    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncIterator[CollectedItem]:
+    async def iter_items(self, source: SourceConfig, *, now_ms: int) -> AsyncGenerator[CollectedItem]:
         query = quote_plus(self._build_query(source, now_ms))
         url = f"https://api.github.com/search/repositories?q={query}&sort=stars&order=desc&per_page={source.limit}"
         _, _, _, body, _ = await safe_get_with_redirects(

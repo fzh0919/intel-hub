@@ -11,7 +11,6 @@ import httpx
 from PIL import Image
 
 from src.pipeline.photo_fetcher import (
-    MAX_IMAGE_PIXELS,
     crop_and_encode_webp,
     detect_image_magic,
     extract_page_photo_refs,

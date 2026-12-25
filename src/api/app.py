@@ -81,8 +81,8 @@ class ApiServer:
         except BaseException:
             await runner.cleanup()
             raise
-        if site._server and site._server.sockets:
-            self.port = int(site._server.sockets[0].getsockname()[1])
+        if runner.addresses:
+            self.port = int(runner.addresses[0][1])
         self._runner = runner
         self._site = site
         logger.info("Internal HTTP API listening on %s:%s", self.host, self.port)

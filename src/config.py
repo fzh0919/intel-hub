@@ -300,4 +300,4 @@ def load_app_config(path: Path) -> AppConfig:
 
 def load_settings() -> EnvSettings:
     """Load EnvSettings from environment and .env."""
-    return EnvSettings()
+    return EnvSettings()  # type: ignore[call-arg]

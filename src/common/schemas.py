@@ -14,7 +14,7 @@ ACTIVE_TOPICS: tuple[str, ...] = ("headlines", "politics", "finance", "tech_ai")
 # Retired topics (general / career / uk_life) were removed in v0.2.2: they could never
 # reach a brief because only ACTIVE_TOPICS are rendered, so items leaked as permanent
 # unassigned rows. Anything outside EXTRA topics falls back to TOPIC_FALLBACK.
-TOPIC_FALLBACK = "headlines"
+TOPIC_FALLBACK: TopicType = "headlines"
 VALID_TOPICS: frozenset[str] = frozenset(ACTIVE_TOPICS)
 TopicType = Literal["headlines", "politics", "finance", "tech_ai"]
 RawStatus = Literal["PENDING", "TRIAGED", "EXTRACTED", "REJECTED", "FAILED"]

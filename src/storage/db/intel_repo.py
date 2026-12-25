@@ -10,10 +10,7 @@ from src.common.entity_ids import canonical_entity_id
 from src.common.schemas import IntelExtractionResult, NormalizedEntity
 from src.common.time_utils import now_utc_ms
 from src.storage.db._fts_query import (
-    _CJK_STOP_RE,
     _append_like_clauses,
-    _escape_like,
-    _expand_cjk_ngrams,
     _quote_fts_term,
     _split_query_tokens,
 )

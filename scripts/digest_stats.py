@@ -300,7 +300,7 @@ def build_report(
     high_window = sum(c for s, c in hist_window.items() if s >= 8)
 
     pool = conn.execute(
-        f"""
+        """
         SELECT topic, COUNT(*) AS candidates FROM intel_entries
         WHERE extracted_at_ms BETWEEN ? AND ?
           AND importance_score >= ? AND (digest_id IS NULL OR digest_id = ?)

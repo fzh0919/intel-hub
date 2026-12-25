@@ -68,9 +68,9 @@ class BotHandler:
         chat = msg.get("chat") or {}
         sender = msg.get("from") or {}
         try:
-            chat_id = int(chat.get("id"))
-            from_id = int(sender.get("id"))
-        except (TypeError, ValueError):
+            chat_id = int(chat["id"])
+            from_id = int(sender["id"])
+        except (KeyError, TypeError, ValueError):
             return False
         return chat_id == self._allowed_chat_id and from_id == self._allowed_chat_id
 

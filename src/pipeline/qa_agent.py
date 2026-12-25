@@ -416,7 +416,7 @@ async def _fetch_web_results(
     budget_ok: bool,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Fetch Tavily results when budget and intent allow; optional dependency never raises."""
-    if not budget_ok or not _should_use_web(
+    if web_search is None or not budget_ok or not _should_use_web(
         web_search=web_search,
         web_mode=web_mode,
         force_web=force_web,
