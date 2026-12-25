@@ -4,6 +4,12 @@ All notable changes to Intel Hub are documented here, newest first. From `0.4.0`
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-25
+
+### Fixed
+
+- The number check still removed true statements when a source spelled a number out in several words: `one and a half million`, `five hundred thousand`, `two and a half percent`, `one hundred and twenty-five basis points`.
+
 ## [0.9.1] - 2026-12-25
 
 The first release since 0.5.1. It contains everything listed under 0.6.0 to 0.9.0 below; read the upgrade notes of 0.9.0 first.
@@ -14,7 +20,7 @@ The first release since 0.5.1. It contains everything listed under 0.6.0 to 0.9.
 - The number check removed true statements when a source wrote the number another way: `25-basis-point`, `quarter-point`, `12 points`, `two dozen`, `half a million`, `a trillion`, `seven in ten`, `a fifth`, `5pc`. Centuries (`20 世纪 60 年代`) and words such as `27 成员国` are no longer taken for quantities.
 - `python -m src.doctor` reported a working model as broken when `LLM_SESSION_HEADER` is set.
 
-## [0.9.0] - Unreleased
+## [0.9.0] - 2026-12-25 (released as part of 0.9.1)
 
 A release about you: what you follow, when you read, which sections you get, and what to do when something breaks.
 
@@ -42,7 +48,7 @@ A release about you: what you follow, when you read, which sections you get, and
 - Schedules stay at UK time until you set `time_zone`. When you change it, change the hours too if the briefing should arrive at the same moment.
 - Weekly reviews stored before this release have no outlook to check, so the first new one skips that part.
 
-## [0.8.0] - Unreleased
+## [0.8.0] - 2026-12-25 (released as part of 0.9.1)
 
 A content release: fewer repeats, and every story says what it rests on.
 
@@ -70,7 +76,7 @@ A content release: fewer repeats, and every story says what it rests on.
 - After a few days with `event_merging: shadow`, look at some groups in `/entry`, then set `on`.
 - New dependency: trafilatura (Apache-2.0) with lxml.
 
-## [0.7.0] - Unreleased
+## [0.7.0] - 2026-12-25 (released as part of 0.9.1)
 
 An interaction release: reading, asking, finding old news and managing sources no longer need typed commands.
 
@@ -99,7 +105,7 @@ An interaction release: reading, asking, finding old news and managing sources n
 
 - No migration. Source changes made in the chat are stored in the database and applied on top of `config.yaml`, which is never rewritten.
 
-## [0.6.0] - Unreleased
+## [0.6.0] - 2026-12-25 (released as part of 0.9.1)
 
 A reliability release: briefings arrive on time, nothing that was collected gets lost, and the bot answers while it works.
 
